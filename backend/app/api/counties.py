@@ -7,7 +7,7 @@ from sqlalchemy.exc import IntegrityError
 from ..auth_utils import current_user, login_required, roles_required, user_can_access_county
 from ..errors import ApiError
 from ..extensions import db
-from ..models import County, Department, Report, User
+from ..models import CommunityInvitation, County, Department, DepartmentCommunity, Report, User
 
 bp = Blueprint('counties', __name__)
 
@@ -178,6 +178,8 @@ def create_department(county_id):
     department = Department(county_id=county_id, name=name, code=code)
     db.session.add(department)
     try:
+        db.session.flush()
+        db.session.add(DepartmentCommunity(department_id=department.id, county_id=county_id))
         db.session.commit()
     except IntegrityError:
         db.session.rollback()
@@ -214,10 +216,12 @@ def delete_department(department_id):
     if (
         User.query.filter_by(department_id=department.id).count()
         or Report.query.filter_by(department_id=department.id).count()
+        or DepartmentCommunity.query.filter_by(department_id=department.id).count()
+        or CommunityInvitation.query.filter_by(department_id=department.id).count()
     ):
         raise ApiError(
             'department_in_use',
-            'This department is assigned to users or reports and cannot be deleted',
+            'This department is referenced by users, reports, communities, or invitations and cannot be deleted',
             409,
         )
     db.session.delete(department)

@@ -153,38 +153,38 @@ const roleTours = {
   ],
   admin: [
     {
-      title: 'Manage reports',
-      description: 'Review reports and manage assignments to authorities from this tab.',
+      title: 'County reports and assignments',
+      description: 'Review reports in your county and manage assignments to authorized department personnel.',
       selector: '[data-tour="admin-reports"]',
       path: '/admin',
     },
     {
-      title: 'Manage users',
-      description: 'Review user accounts and administer role access here.',
+      title: 'County account management',
+      description: 'Manage residents, authorities, and verifiers in separate county-scoped sections. Official account invitations and resident promotion are not available here.',
       selector: '[data-tour="admin-users"]',
       path: '/admin',
       advanceOnTargetClick: true,
     },
     {
-      title: 'Manage categories',
-      description: 'Maintain the categories residents can select when filing reports.',
-      selector: '[data-tour="admin-categories"]',
+      title: 'Manage county departments',
+      description: 'Review department records and assignments for your county.',
+      selector: '[data-tour="admin-departments"]',
       path: '/admin',
       advanceOnTargetClick: true,
     },
     {
-      title: 'Manage wards',
-      description: 'Maintain the wards available across CivicPulse.',
-      selector: '[data-tour="admin-areas"]',
-      path: '/admin',
-      advanceOnTargetClick: true,
-    },
-    {
-      title: 'Refresh hotspots',
-      description: 'Administrators can recompute hotspot groupings from report data. The refresh is optional; the tour will not run it for you.',
-      selector: '[data-tour="admin-hotspots"]',
+      title: 'Department communities',
+      description: 'Open Communities to provision official department communities, oversee memberships, and review county Community audit records.',
+      selector: 'a[href="/admin/community"]',
       path: '/admin',
     },
+  ],
+  nationalAdmin: [
+    { title: 'National analytics', description: 'Review national-level indicators and county outcomes here.', selector: '[data-tour="national-admin-analytics"]', path: '/admin' },
+    { title: 'County Administrators', description: 'Review and manage official County Administrator accounts. County administrators handle routine account management in their own counties.', selector: '[data-tour="national-admin-county-admins"]', path: '/admin', advanceOnTargetClick: true },
+    { title: 'Department Authorities', description: 'Review official authority accounts by county and department.', selector: '[data-tour="national-admin-authorities"]', path: '/admin', advanceOnTargetClick: true },
+    { title: 'Verifiers', description: 'Review official verifier accounts within their county assignments.', selector: '[data-tour="national-admin-verifiers"]', path: '/admin', advanceOnTargetClick: true },
+    { title: 'Official account invitations', description: 'Invite County Administrators, Department Authorities, and Verifiers through the secure activation workflow.', selector: '[data-tour="national-admin-invite"]', path: '/admin', advanceOnTargetClick: true },
   ],
 };
 
@@ -219,7 +219,9 @@ export default function OnboardingTour({ open, onClose }) {
   const tooltipRef = useRef(null);
   const targetRef = useRef(null);
   const previousFocusRef = useRef(null);
-  const steps = useMemo(() => roleTours[user?.role] || roleTours.resident, [user?.role]);
+  const nationalAdmin = user?.role === 'admin' && user?.county_id == null;
+  const tourKey = nationalAdmin ? 'nationalAdmin' : user?.role;
+  const steps = useMemo(() => roleTours[tourKey] || roleTours.resident, [tourKey]);
   const current = steps[currentStep];
 
   const persistPreferences = useCallback(async (patch) => {
@@ -296,9 +298,9 @@ export default function OnboardingTour({ open, onClose }) {
     const home = homePaths[user.role] || homePaths.resident;
     if (
       location.pathname !== home
-      || (user.role === 'admin' && new URLSearchParams(location.search).get('tab') !== 'reports')
+      || (user.role === 'admin' && !nationalAdmin && new URLSearchParams(location.search).get('tab') !== 'reports')
     ) {
-      navigate(user.role === 'admin' ? '/admin?tab=reports' : home);
+      navigate(user.role === 'admin' && !nationalAdmin ? '/admin?tab=reports' : home);
     }
   // Opening starts a fresh walkthrough; later route changes preserve the active step.
   // eslint-disable-next-line react-hooks/exhaustive-deps

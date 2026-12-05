@@ -3,7 +3,7 @@ import uuid
 from geoalchemy2.elements import WKTElement
 
 from app.extensions import db
-from app.models import Category, County, Department, Report, User
+from app.models import Category, CommunityInvitation, County, Department, DepartmentCommunity, Report, User
 
 
 def _headers(client, make_user, app, role, county_id=None):
@@ -85,9 +85,11 @@ def test_department_crud_validation_and_references(client, app, make_user):
     with app.app_context():
         db.session.get(User, admin_id).department_id = None
         db.session.commit()
-    deleted = client.delete(f'/api/v1/departments/{department_id}', headers=admin)
-    assert deleted.status_code == 204
-    assert client.delete(f'/api/v1/departments/{department_id}', headers=admin).status_code == 404
+        assert DepartmentCommunity.query.filter_by(department_id=department_id).one()
+        assert CommunityInvitation.query.filter_by(department_id=department_id).count() == 0
+    still_blocked = client.delete(f'/api/v1/departments/{department_id}', headers=admin)
+    assert still_blocked.status_code == 409
+    assert still_blocked.json['error']['code'] == 'department_in_use'
 
 
 def test_department_county_authorization_and_role_assignment(client, app, make_user):
@@ -124,14 +126,14 @@ def test_department_county_authorization_and_role_assignment(client, app, make_u
     assigned = client.patch(
         f'/api/v1/users/{authority_id}/department',
         json={'department_id': own_department['id']},
-        headers=global_admin,
+        headers=county_admin,
     )
     assert assigned.status_code == 200
     assert assigned.json['department_id'] == own_department['id']
     cross_county = client.patch(
         f'/api/v1/users/{authority_id}/department',
         json={'department_id': other_id},
-        headers=global_admin,
+        headers=county_admin,
     )
     assert cross_county.status_code == 422
     assert client.patch(

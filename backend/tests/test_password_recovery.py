@@ -186,7 +186,9 @@ def test_inactive_user_cannot_reset_password(app, client, make_user):
         db.session.commit()
     response = client.post('/api/v1/auth/reset-password', json={'token': 'inactive-token', 'new_password': 'NewPassword123!'})
     assert response.status_code == 400
-    assert client.post('/api/v1/auth/login', json={'email': email, 'password': password}).status_code == 401
+    login = client.post('/api/v1/auth/login', json={'email': email, 'password': password})
+    assert login.status_code == 403
+    assert login.json['error']['code'] == 'account_revoked'
 
 
 def test_password_change_revokes_token_and_temporary_flow_still_works(app, client, make_user):

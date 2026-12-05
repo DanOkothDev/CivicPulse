@@ -1,5 +1,9 @@
+import hashlib
 import re
 import secrets
+from datetime import timedelta
+
+from werkzeug.security import generate_password_hash
 
 from flask import Blueprint, current_app, jsonify, request
 
@@ -9,11 +13,80 @@ from ..errors import ApiError
 from ..extensions import db
 from ..jobqueue import enqueue_background
 from ..jobs import send_staff_temporary_password
-from ..models import County, Department, User, now
-from werkzeug.security import generate_password_hash
+from ..models import County, Department, CommunityInvitation, User, now
+from ..email_service import send_account_invitation
+from .auth import _client_ip, _rate_key, _require_rate
 
 bp = Blueprint('users', __name__)
 EMAIL_RE = re.compile(r'^[^@\s]+@[^@\s]+\.[^@\s]+$')
+
+
+@bp.post('/users/invitations')
+@roles_required('admin')
+def invite_account():
+    admin = current_user()
+    _require_rate([_rate_key('invite-admin', str(admin.id)), _rate_key('ip', _client_ip())], [20, 40])
+    data = request.get_json(silent=True)
+    return _create_invitation(admin, data)
+
+
+def _create_invitation(admin, data, allowed_roles=None):
+    _require_national_admin(admin)
+    allowed = {'name', 'email', 'role', 'county_id', 'department_id'}
+    if not isinstance(data, dict) or set(data) - allowed:
+        raise ApiError('validation_error', 'Send valid account invitation details', 422)
+    name, email, role = data.get('name'), data.get('email'), data.get('role')
+    county_id = data.get('county_id', admin.county_id)
+    department_id = data.get('department_id')
+    errors = {}
+    if not isinstance(name, str) or not name.strip() or len(name.strip()) > 120:
+        errors['name'] = 'Enter a name of 1 to 120 characters'
+    if not isinstance(email, str) or len(email.strip()) > 255 or not EMAIL_RE.fullmatch(email.strip()):
+        errors['email'] = 'Enter a valid email address'
+    if not isinstance(role, str) or role not in {'resident', 'verifier', 'authority', 'admin'}:
+        errors['role'] = 'Choose a valid account role'
+    if allowed_roles is not None and role not in allowed_roles:
+        errors['role'] = 'Choose an account role supported by this onboarding route'
+    if not isinstance(county_id, int) or isinstance(county_id, bool) or db.session.get(County, county_id) is None:
+        errors['county_id'] = 'Choose a valid county'
+    department = None
+    if role == 'authority':
+        department = db.session.get(Department, department_id) if isinstance(department_id, int) and not isinstance(department_id, bool) else None
+        if department is None or department.county_id != county_id:
+            errors['department_id'] = 'Choose a department in the invited account county'
+    elif department_id is not None:
+        errors['department_id'] = 'Only authority accounts can have a department'
+    if errors:
+        raise ApiError('validation_error', 'Please fix the highlighted fields', 422, errors)
+    email = email.strip().lower()
+    if User.query.filter(db.func.lower(User.email) == email).first():
+        raise ApiError('email_taken', 'An account with this email already exists', 409)
+    CommunityInvitation.query.filter(
+        db.func.lower(CommunityInvitation.email) == email,
+        CommunityInvitation.used_at.is_(None),
+    ).update({'used_at': now()}, synchronize_session=False)
+    token = secrets.token_urlsafe(32)
+    invitation = CommunityInvitation(
+        email=email, name=name.strip(), role=role, county_id=county_id,
+        department_id=department.id if department else None,
+        token_hash=hashlib.sha256(token.encode()).hexdigest(), invited_by_id=admin.id,
+        expires_at=now() + timedelta(hours=24),
+    )
+    db.session.add(invitation)
+    db.session.commit()
+    activation_url = f"{current_app.config['FRONTEND_BASE_URL'].rstrip('/')}/activate#token={token}"
+    try:
+        send_account_invitation(email, name.strip(), activation_url)
+    except Exception as error:
+        current_app.logger.warning('Account invitation email failed for invitation_id=%s (%s)', invitation.id, type(error).__name__)
+        raise ApiError('service_unavailable', 'The invitation could not be delivered. Retry to issue a fresh invitation.', 503)
+    return jsonify(id=invitation.id, email=email, role=role, county_id=county_id,
+                   expires_at=invitation.expires_at.isoformat(), status='sent'), 202
+
+
+def _require_national_admin(admin):
+    if admin.role != 'admin' or admin.county_id is not None:
+        raise ApiError('forbidden', 'Only national administrators can create account invitations', 403)
 
 
 def _int(value):
@@ -37,8 +110,10 @@ def _onboarding_preferences(user):
 @bp.get('/users')
 @roles_required('verifier', 'authority', 'admin')
 def list_users():
-    """Admins can list any role. Verifiers and authorities can only list authority users
-    (they need them for the 'assign to' dropdown) and don't see email addresses."""
+    """County admins see active users in their county; national admins see active staff.
+
+    Verifiers and authorities can only list authority users for assignment dropdowns.
+    """
     me = current_user()
     role = request.args.get('role')
     if role and role not in ROLES:
@@ -47,6 +122,9 @@ def list_users():
         if role not in (None, 'authority'):
             raise ApiError('forbidden', 'Your role cannot list these users', 403)
         role = 'authority'
+    elif me.county_id is None:
+        if role == 'resident':
+            raise ApiError('forbidden', 'National administrators do not manage resident accounts', 403)
 
     page, per_page = _int(request.args.get('page', 1)), _int(request.args.get('per_page', 50))
     if page is None or per_page is None:
@@ -54,6 +132,10 @@ def list_users():
     page, per_page = max(page, 1), min(max(per_page, 1), 200)
 
     q = User.query.filter(User.is_active.is_(True))
+    if me.role == 'admin' and me.county_id is None:
+        q = q.filter(User.county_id.isnot(None))
+        if role is None:
+            q = q.filter(User.role.in_({'admin', 'authority', 'verifier'}))
     if me.role == 'admin' and me.county_id is not None:
         q = q.filter(User.county_id == me.county_id)
     elif me.role in {'verifier', 'authority'}:
@@ -74,60 +156,12 @@ def list_users():
 @bp.post('/users/staff')
 @roles_required('admin')
 def create_staff_user():
-    """National admins create county-scoped staff accounts directly."""
-    if current_user().county_id is not None:
-        raise ApiError('forbidden', 'Only national admins can create staff accounts', 403)
+    """Compatibility route that provisions staff through secure activation invitations."""
+    admin = current_user()
+    _require_national_admin(admin)
     data = request.get_json(silent=True)
-    allowed = {'name', 'email', 'role', 'county_id', 'department_id'}
-    if not isinstance(data, dict) or set(data) - allowed:
-        raise ApiError('validation_error', 'Send valid staff account details', 422)
-
-    name, email = data.get('name'), data.get('email')
-    role, county_id = data.get('role'), data.get('county_id')
-    department_id = data.get('department_id')
-    errors = {}
-    if not isinstance(name, str) or not name.strip() or len(name.strip()) > 120:
-        errors['name'] = 'Enter a name of 1 to 120 characters'
-    if not isinstance(email, str) or len(email.strip()) > 255 or not EMAIL_RE.fullmatch(email.strip()):
-        errors['email'] = 'Enter a valid email address'
-    if role not in ('admin', 'verifier', 'authority'):
-        errors['role'] = 'Choose admin, verifier, or authority'
-    if not isinstance(county_id, int) or isinstance(county_id, bool) or db.session.get(County, county_id) is None:
-        errors['county_id'] = 'Choose a valid county'
-
-    department = None
-    if role == 'authority':
-        if not isinstance(department_id, int) or isinstance(department_id, bool):
-            errors['department_id'] = 'Choose a department for the authority'
-        else:
-            department = db.session.get(Department, department_id)
-            if department is None or department.county_id != county_id:
-                errors['department_id'] = 'Choose a department in the selected county'
-    elif department_id is not None:
-        errors['department_id'] = 'Only authority accounts can have a department'
-    if errors:
-        raise ApiError('validation_error', 'Please fix the highlighted fields', 422, errors)
-
-    email = email.strip().lower()
-    if User.query.filter_by(email=email).first():
-        raise ApiError('email_taken', 'An account with this email already exists', 409)
-    temporary_password = secrets.token_urlsafe(18)
-    user = User(name=name.strip(), email=email, password_hash=generate_password_hash(temporary_password),
-                role=role, county_id=county_id,
-                department_id=department.id if department else None,
-                must_change_password=True, temporary_password_email_status='pending')
-    db.session.add(user)
-    db.session.commit()
-    user_id = user.id
-    try:
-        enqueue_background(send_staff_temporary_password, user_id, temporary_password)
-    except Exception as error:
-        db.session.rollback()
-        user = db.session.get(User, user_id)
-        user.temporary_password_email_status = 'failed'
-        db.session.commit()
-        current_app.logger.warning('Could not queue staff onboarding email for user_id=%s (%s)', user_id, type(error).__name__)
-    return jsonify(serialize_user(user)), 201
+    _require_rate([_rate_key('invite-admin', str(admin.id)), _rate_key('ip', _client_ip())], [20, 40])
+    return _create_invitation(admin, data, allowed_roles={'admin', 'verifier', 'authority'})
 
 
 @bp.post('/users/<int:user_id>/staff-email/retry')
@@ -142,6 +176,8 @@ def retry_staff_email(user_id):
         raise ApiError('validation_error', 'Revoked accounts cannot receive onboarding emails', 422)
     if user.temporary_password_email_status != 'failed':
         raise ApiError('validation_error', 'Only failed onboarding emails can be retried', 422)
+    if not user.must_change_password:
+        raise ApiError('validation_error', 'Only incomplete legacy staff onboarding can be retried', 422)
 
     temporary_password = secrets.token_urlsafe(18)
     user.password_hash = generate_password_hash(temporary_password)
@@ -169,11 +205,38 @@ def revoke_staff_user(user_id):
     user = db.session.get(User, user_id)
     if user is None:
         raise ApiError('not_found', 'Staff account not found', 404)
-    if user.id == admin.id or user.role not in {'admin', 'verifier', 'authority'} or user.county_id is None:
-        raise ApiError('validation_error', 'Only county staff accounts can be revoked', 422)
+    if user.id == admin.id or user.role != 'admin' or user.county_id is None:
+        _account_not_found()
     user.is_active = False
+    user.token_version += 1
     db.session.commit()
     return jsonify(serialize_user(user))
+
+
+@bp.delete('/users/<int:user_id>/account')
+@roles_required('admin')
+def deactivate_account(user_id):
+    admin = current_user()
+    user = db.session.get(User, user_id)
+    if user is None:
+        _account_not_found()
+    if user.id == admin.id:
+        raise ApiError('forbidden', 'Administrators cannot deactivate their own account', 403)
+    if admin.county_id is None:
+        # National oversight covers county-admin accounts; routine resident and
+        # department-staff lifecycle is managed by the county administrator.
+        if user.role != 'admin' or user.county_id is None:
+            _account_not_found()
+    elif user.county_id != admin.county_id or user.role == 'admin':
+        _account_not_found()
+    user.is_active = False
+    user.token_version += 1
+    db.session.commit()
+    return jsonify(serialize_user(user))
+
+
+def _account_not_found():
+    raise ApiError('not_found','Account not found',404)
 
 
 @bp.get('/users/me/preferences')
@@ -263,15 +326,40 @@ def update_user_role(user_id):
     if user is None:
         raise ApiError('not_found', 'User not found', 404)
     admin = current_user()
-    if admin.county_id is not None and admin.county_id != user.county_id:
-        raise ApiError('forbidden', 'You can only manage users in your county', 403)
-    if isinstance(data, dict) and set(data) - {'role', 'county_id'}:
-        raise ApiError('validation_error', 'Only role and county_id can be updated', 422, {
-            'allowed': ['role', 'county_id'],
+    if user.id == admin.id:
+        raise ApiError('forbidden', 'Administrators cannot change their own account role', 403)
+    if isinstance(data, dict) and set(data) - {'role', 'county_id', 'department_id'}:
+        raise ApiError('validation_error', 'Only role, county_id, and department_id can be sent', 422, {
+            'allowed': ['role', 'county_id', 'department_id'],
         })
     county_id = data.get('county_id', user.county_id) if isinstance(data, dict) else user.county_id
-    if admin.county_id is not None and county_id != admin.county_id:
-        raise ApiError('forbidden', 'You can only assign users in your county', 403)
+    department_id = data.get('department_id', user.department_id) if isinstance(data, dict) else user.department_id
+    if admin.county_id is not None:
+        if admin.county_id != user.county_id:
+            _account_not_found()
+        if user.role == 'admin':
+            _account_not_found()
+        if role != user.role and role != 'resident':
+            raise ApiError('forbidden', 'County administrators cannot assign official account roles', 403)
+    else:
+        # Official roles are provisioned only by invitation and activation. National
+        # admins cannot use this endpoint to convert residents or reclassify staff.
+        if user.role == 'resident':
+            raise ApiError('forbidden', 'Residents must use the official invitation workflow for account-role changes.', 403)
+        if role != user.role:
+            _account_not_found()
+
+    if county_id != user.county_id:
+        raise ApiError('validation_error', 'Account county assignments cannot be changed through role updates.', 422, {
+            'county_id': 'Use an authorized onboarding or county assignment operation',
+        })
+    if department_id != user.department_id:
+        # Department reassignment has its own scoped endpoint. An explicit null is
+        # accepted only as part of atomically demoting an authority to resident.
+        if not (role == 'resident' and department_id is None and user.department_id is not None):
+            raise ApiError('validation_error', 'Department assignments must be updated through the department endpoint.', 422, {
+                'department_id': 'Use the authorized department assignment operation',
+            })
     if county_id is not None and (
         not isinstance(county_id, int) or isinstance(county_id, bool)
         or db.session.get(County, county_id) is None
@@ -283,11 +371,27 @@ def update_user_role(user_id):
         raise ApiError('validation_error', 'Staff accounts must be assigned to a county', 422, {
             'county_id': 'Choose a county for this staff role',
         })
-    if user.county_id != county_id:
-        user.department_id = None
-    user.county_id = county_id
+    if user.department_id is not None:
+        existing_department = db.session.get(Department, user.department_id)
+        if existing_department is None or existing_department.county_id != user.county_id:
+            raise ApiError('invalid_assignment', 'The account has an inconsistent department assignment; resolve it before changing roles.', 409)
+    if role == 'authority':
+        if (not isinstance(department_id, int) or isinstance(department_id, bool)
+                or user.county_id is None):
+            raise ApiError('validation_error', 'Authorities must have a county-scoped department assignment.', 422, {
+                'department_id': 'Choose a department in the account county',
+            })
+        department = db.session.get(Department, department_id)
+        if department is None or department.county_id != county_id:
+            raise ApiError('validation_error', 'Department must belong to the authority user county', 422, {
+                'department_id': 'Choose a department in the account county',
+            })
+    elif department_id is not None:
+        raise ApiError('validation_error', 'Verifiers are county-scoped and do not have a department assignment.', 422, {
+            'department_id': 'Only authority accounts may have department assignments',
+        })
     user.role = role
-    if role != 'authority':
+    if role == 'resident' and 'department_id' in data:
         user.department_id = None
     db.session.commit()
     return jsonify(serialize_user(user))
@@ -301,8 +405,10 @@ def update_user_department(user_id):
         raise ApiError('not_found', 'User not found', 404)
 
     admin = current_user()
-    if admin.county_id is not None and admin.county_id != user.county_id:
-        raise ApiError('forbidden', 'You can only manage users in your county', 403)
+    if admin.county_id is None:
+        raise ApiError('forbidden', 'National administrators provision official accounts; county administrators manage department assignments.', 403)
+    if admin.county_id != user.county_id:
+        _account_not_found()
     if user.role != 'authority':
         raise ApiError('validation_error', 'Only authority users can be assigned a department', 422, {
             'department_id': 'The user must have the authority role',
@@ -314,11 +420,9 @@ def update_user_department(user_id):
             'allowed': ['department_id'],
         })
     department_id = data['department_id']
-    if department_id is None:
-        user.department_id = None
-    elif not isinstance(department_id, int) or isinstance(department_id, bool):
-        raise ApiError('validation_error', 'Choose a valid department or null', 422, {
-            'department_id': 'Choose a valid department or null',
+    if not isinstance(department_id, int) or isinstance(department_id, bool):
+        raise ApiError('validation_error', 'Choose a valid department', 422, {
+            'department_id': 'An authority must remain assigned to a department',
         })
     else:
         department = db.session.get(Department, department_id)

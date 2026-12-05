@@ -77,6 +77,8 @@ describe('App Guide & Preferences', () => {
     expect(screen.getByText('Report an issue')).toBeTruthy();
     expect(screen.getByText(/Choose Report from navigation/i)).toBeTruthy();
     expect(screen.getByText('Community map')).toBeTruthy();
+    expect(screen.getByText('Department communities')).toBeTruthy();
+    expect(screen.getByText('Public and private feedback')).toBeTruthy();
     expect(screen.queryByText('User and role management')).toBeNull();
   });
 
@@ -90,9 +92,10 @@ describe('App Guide & Preferences', () => {
 
     renderProfile('admin');
     await user.click(screen.getByRole('button', { name: 'Settings' }));
-    expect(screen.getByText('User and role management')).toBeTruthy();
+    expect(screen.getByText('County account management')).toBeTruthy();
     expect(screen.getByText('Report assignment')).toBeTruthy();
-    expect(screen.getByText('Analytics and hotspots')).toBeTruthy();
+    expect(screen.getByText('Department communities')).toBeTruthy();
+    expect(screen.queryByText('Official account invitations')).toBeNull();
   });
 
   it('serializes preference toggle requests and persists the setting', async () => {

@@ -6,6 +6,7 @@ import {
   PlusCircle,
   Bell,
   User,
+  UsersRound,
 } from "lucide-react";
 
 import { useAuth } from "../../context/AuthContext";
@@ -35,6 +36,7 @@ export default function MobileNavigation() {
         : role === "authority"
           ? "/authority/assigned"
           : "/dashboard";
+  const communityRoute = role === 'resident' ? '/communities' : role === 'authority' ? '/authority/community' : role === 'verifier' ? '/verifier/community' : '/admin/community';
 
   // Load Montserrat font dynamically
   useEffect(() => {
@@ -66,7 +68,7 @@ export default function MobileNavigation() {
         <span>Dashboard</span>
       </NavLink>
 
-      {!isNationalAdmin && <NavLink
+      {role !== 'resident' && !isNationalAdmin && <NavLink
         to="/community-map"
         className={({ isActive }) =>
           `flex flex-col items-center justify-center gap-1 text-[10px] font-extrabold transition-colors ${
@@ -76,6 +78,18 @@ export default function MobileNavigation() {
       >
         <MapIcon className="w-5 h-5" />
         <span>Map</span>
+      </NavLink>}
+
+      {(role !== 'admin' || !isNationalAdmin) && <NavLink
+        to={communityRoute}
+        className={({ isActive }) =>
+          `flex flex-col items-center justify-center gap-1 text-[10px] font-extrabold transition-colors ${
+            isActive ? "text-[#0B5A9C]" : "text-[#5F5F5F] hover:text-[#0B5A9C]"
+          }`
+        }
+      >
+        <UsersRound className="w-5 h-5" />
+        <span>Community</span>
       </NavLink>}
 
       {/* Prominent Center Report Button */}

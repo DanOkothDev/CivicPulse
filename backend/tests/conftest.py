@@ -14,6 +14,7 @@ from app.extensions import db
 from app.models import (
     Area,
     Category,
+    CommunityInvitation,
     County,
     Department,
     QuarterlyAnalyticsBatch,
@@ -81,6 +82,10 @@ def app(tmp_path):
         if ids:
             Report.query.filter(
                 Report.created_by.in_(ids)
+            ).delete(synchronize_session=False)
+
+            CommunityInvitation.query.filter(
+                CommunityInvitation.invited_by_id.in_(ids)
             ).delete(synchronize_session=False)
 
             QuarterlyAnalyticsBatch.query.delete(synchronize_session=False)

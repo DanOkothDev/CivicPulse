@@ -96,7 +96,7 @@ export default function ReportCard({ report, onUpvote, compact = false }) {
             to={`/reports/${report.id}`}
             className="inline-flex items-center gap-1 text-xs font-bold text-[#0B5A9C] hover:text-white bg-[#E6F5F8] hover:bg-[#1B8FC0] border border-[#cfe9f0] px-3 py-1.5 rounded-xl transition-colors ml-auto"
           >
-            <span>View Dossier</span>
+            <span>View Report</span>
             <ArrowRight className="w-3.5 h-3.5" />
           </Link>
         </div>

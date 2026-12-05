@@ -1,5 +1,5 @@
 import React, { useEffect } from "react";
-import { NavLink, Link, useNavigate } from "react-router-dom";
+import { NavLink, Link, useLocation } from "react-router-dom";
 import {
   LayoutDashboard,
   PlusCircle,
@@ -12,6 +12,7 @@ import {
   Bell,
   Home,
   Trophy,
+  UsersRound,
 } from "lucide-react";
 import { useAuth } from "../../context/AuthContext";
 import { useNotifications } from "../../context/NotificationContext";
@@ -31,7 +32,7 @@ const GRADIENT = "bg-gradient-to-br from-[#38C6DC] to-[#0B5A9C]";
 export default function Sidebar({ isOpen, onClose }) {
   const { user, role } = useAuth();
   const { unreadCount } = useNotifications();
-  const navigate = useNavigate();
+  const location = useLocation();
 
   // Navigation definition strictly tailored to the 4 roles
   const isResident = role === "resident";
@@ -39,6 +40,10 @@ export default function Sidebar({ isOpen, onClose }) {
   const isAuthority = role === "authority";
   const isAdmin = role === "admin";
   const isNationalAdmin = isAdmin && user?.county_id == null;
+  const adminTab = new URLSearchParams(location.search).get('tab');
+  const adminPath = location.pathname === '/admin';
+  const workspaceActive = adminPath && !['invite', 'analytics', 'users'].includes(adminTab);
+  const adminNavClass = (active) => `flex cursor-pointer items-center gap-3 rounded-2xl px-3 py-2.5 text-xs font-bold transition-colors ${active ? `${GRADIENT} text-white shadow-md` : 'text-[#5F5F5F] hover:bg-white/80 hover:text-[#0B5A9C]'}`;
 
   // Load Montserrat font dynamically
   useEffect(() => {
@@ -150,6 +155,19 @@ export default function Sidebar({ isOpen, onClose }) {
                 </NavLink>
 
                 <NavLink
+                  to="/communities"
+                  onClick={onClose}
+                  className={({ isActive }) =>
+                    `flex items-center gap-3 px-3 py-2.5 rounded-2xl text-xs font-bold transition-all ${
+                      isActive ? `${GRADIENT} text-white shadow-md` : "text-[#5F5F5F] hover:bg-white/80 hover:text-[#0B5A9C]"
+                    }`
+                  }
+                >
+                  <UsersRound className="w-4 h-4 shrink-0" />
+                  <span>Communities</span>
+                </NavLink>
+
+                <NavLink
                   to="/community-map"
                   onClick={onClose}
                   className={({ isActive }) =>
@@ -215,6 +233,7 @@ export default function Sidebar({ isOpen, onClose }) {
                 Verifier Triage Workspace
               </h5>
               <nav className="space-y-1">
+                <NavLink to="/verifier/community" onClick={onClose} className={({isActive}) => `flex items-center gap-3 rounded-2xl px-3 py-2.5 text-xs font-bold ${isActive ? `${GRADIENT} text-white` : 'text-[#5F5F5F] hover:bg-white/80'}`}><UsersRound className="h-4 w-4"/><span>Assigned Community work</span></NavLink>
                 <NavLink
                   to="/verifier/queue"
                   onClick={onClose}
@@ -260,6 +279,7 @@ export default function Sidebar({ isOpen, onClose }) {
                 Authority Field Desk
               </h5>
               <nav className="space-y-1">
+                <NavLink to="/authority/community" onClick={onClose} className={({isActive}) => `flex items-center gap-3 rounded-2xl px-3 py-2.5 text-xs font-bold ${isActive ? `${GRADIENT} text-white` : 'text-[#5F5F5F] hover:bg-white/80'}`}><UsersRound className="h-4 w-4"/><span>Department community</span></NavLink>
                 <NavLink
                   to="/authority/assigned"
                   onClick={onClose}
@@ -317,54 +337,47 @@ export default function Sidebar({ isOpen, onClose }) {
           {isAdmin && (
             <div className="mb-6">
               <h5 className="px-3 text-[10px] font-extrabold text-[#1B8FC0] uppercase tracking-wider mb-2">
-                City Administration & Governance
+                {isNationalAdmin ? "National Administration" : "County Administration"}
               </h5>
               <nav className="space-y-1">
-                <NavLink
+                {!isNationalAdmin && <NavLink to="/admin/community" onClick={onClose} className={({isActive}) => `flex items-center gap-3 rounded-2xl px-3 py-2.5 text-xs font-bold ${isActive ? `${GRADIENT} text-white` : 'text-[#5F5F5F] hover:bg-white/80'}`}><UsersRound className="h-4 w-4"/><span>Community oversight</span></NavLink>}
+                <Link
                   to="/admin"
                   onClick={onClose}
-                  end
-                  className={({ isActive }) =>
-                    `flex items-center gap-3 px-3 py-2.5 rounded-2xl text-xs font-bold transition-all ${
-                      isActive
-                        ? `${GRADIENT} text-white shadow-md`
-                        : "text-[#5F5F5F] hover:bg-white/80 hover:text-[#0B5A9C]"
-                    }`
-                  }
+                  className={adminNavClass(workspaceActive)}
+                  aria-current={workspaceActive ? 'page' : undefined}
                 >
                   <Building className="w-4 h-4 shrink-0" />
-                  <span>Admin Dashboard</span>
-                </NavLink>
+                  <span>{isNationalAdmin ? "National Admin workspace" : "County Admin workspace"}</span>
+                </Link>
 
-                {!isNationalAdmin && <NavLink
-                  to="/verifier/queue"
+                {isNationalAdmin ? <Link
+                  to="/admin?tab=invite"
                   onClick={onClose}
-                  className={({ isActive }) =>
-                    `flex items-center gap-3 px-3 py-2.5 rounded-2xl text-xs font-bold transition-all ${
-                      isActive
-                        ? `${GRADIENT} text-white shadow-md`
-                        : "text-[#5F5F5F] hover:bg-white/80 hover:text-[#0B5A9C]"
-                    }`
-                  }
+                  className={adminNavClass(adminPath && adminTab === 'invite')}
+                  aria-current={adminPath && adminTab === 'invite' ? 'page' : undefined}
                 >
-                  <CheckSquare className="w-4 h-4 shrink-0" />
-                  <span>Triage & Verification</span>
-                </NavLink>}
+                  <PlusCircle className="w-4 h-4 shrink-0" />
+                  <span>Official account invitations</span>
+                </Link> : <Link
+                  to="/admin?tab=users"
+                  onClick={onClose}
+                  className={adminNavClass(adminPath && adminTab === 'users')}
+                  aria-current={adminPath && adminTab === 'users' ? 'page' : undefined}
+                >
+                  <UsersRound className="w-4 h-4 shrink-0" />
+                  <span>County accounts</span>
+                </Link>}
 
-                {!isNationalAdmin && <NavLink
+                <Link
                   to="/admin?tab=analytics"
                   onClick={onClose}
-                  className={({ isActive }) =>
-                    `flex items-center gap-3 px-3 py-2.5 rounded-2xl text-xs font-bold transition-all ${
-                      isActive
-                        ? `${GRADIENT} text-white shadow-md`
-                        : "text-[#5F5F5F] hover:bg-white/80 hover:text-[#0B5A9C]"
-                    }`
-                  }
+                  className={adminNavClass(adminPath && adminTab === 'analytics')}
+                  aria-current={adminPath && adminTab === 'analytics' ? 'page' : undefined}
                 >
                   <BarChart3 className="w-4 h-4 shrink-0" />
-                  <span>Advanced Analytics</span>
-                </NavLink>}
+                  <span>{isNationalAdmin ? "National analytics" : "Advanced analytics"}</span>
+                </Link>
 
                 {!isNationalAdmin && <NavLink
                   to="/community-map"

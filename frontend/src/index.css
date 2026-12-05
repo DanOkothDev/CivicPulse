@@ -25,3 +25,14 @@ select,
 textarea {
   font: inherit;
 }
+
+@layer base {
+  a[href],
+  button:not(:disabled) {
+    cursor: pointer;
+  }
+
+  button:disabled {
+    cursor: not-allowed;
+  }
+}

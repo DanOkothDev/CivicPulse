@@ -25,6 +25,9 @@ import ReportDetailsPage from './pages/resident/ReportDetailsPage';
 import ResidentProfilePage from './pages/resident/ResidentProfilePage';
 import NotificationsPage from './pages/resident/NotificationsPage';
 import ResidentAnalyticsPage from './pages/resident/ResidentAnalyticsPage';
+import DepartmentCommunitiesPage from './pages/community/DepartmentCommunitiesPage';
+import DepartmentCommunityPage from './pages/community/DepartmentCommunityPage';
+import ActivateInvitationPage from './pages/auth/ActivateInvitationPage';
 import VerifierDashboardPage from './pages/verifier/VerifierDashboardPage';
 import AuthorityDashboardPage from './pages/authority/AuthorityDashboardPage';
 import AdminDashboardPage from './pages/admin/AdminDashboardPage';
@@ -54,12 +57,17 @@ function RequireAuthentication({ children }) {
 }
 
 function RoleRoute({ roles = [], children }) {
-  const { role, user } = useAuth();
-  if (role === 'admin' && user?.county_id == null && roles.some((item) => ['verifier', 'authority'].includes(item))) {
-    return <Navigate to="/admin" replace />;
-  }
+  const { role } = useAuth();
   if (roles.length > 0 && !roles.includes(role)) {
     return <ForbiddenPage requiredRole={roles.join(' or ')} />;
+  }
+  return children;
+}
+
+function CountyAdminRoute({ children }) {
+  const { role, user } = useAuth();
+  if (role !== 'admin' || user?.county_id == null) {
+    return <ForbiddenPage requiredRole="county administrator" />;
   }
   return children;
 }
@@ -108,6 +116,7 @@ export default function App() {
             {/* 2. Public Authentication Routes */}
             <Route path="/login" element={<LoginPage />} />
             <Route path="/register" element={<RegisterPage />} />
+            <Route path="/activate" element={<ActivateInvitationPage />} />
             <Route path="/forgot-password" element={<ForgotPasswordPage />} />
             <Route path="/reset-password" element={<ResetPasswordPage />} />
             <Route path="/change-password" element={<RequireAuthentication><ChangePasswordPage /></RequireAuthentication>} />
@@ -126,25 +135,33 @@ export default function App() {
               <Route path="/reports/:id" element={<CountyReportAccess><ReportDetailsPage /></CountyReportAccess>} />
               <Route path="/my-reports" element={<CountyReportAccess><MyReportsPage /></CountyReportAccess>} />
               <Route path="/community-map" element={<CountyReportAccess><CommunityMapPage /></CountyReportAccess>} />
+              <Route path="/communities" element={<RoleRoute roles={['resident']}><DepartmentCommunitiesPage /></RoleRoute>} />
+              <Route path="/communities/:communityId" element={<RoleRoute roles={['resident']}><DepartmentCommunityPage /></RoleRoute>} />
+              <Route path="/authority/community" element={<RoleRoute roles={['authority']}><DepartmentCommunitiesPage /></RoleRoute>} />
+              <Route path="/authority/community/:communityId" element={<RoleRoute roles={['authority']}><DepartmentCommunityPage /></RoleRoute>} />
+              <Route path="/verifier/community" element={<RoleRoute roles={['verifier']}><DepartmentCommunitiesPage /></RoleRoute>} />
+              <Route path="/verifier/community/:communityId" element={<RoleRoute roles={['verifier']}><DepartmentCommunityPage /></RoleRoute>} />
+              <Route path="/admin/community" element={<CountyAdminRoute><DepartmentCommunitiesPage /></CountyAdminRoute>} />
+              <Route path="/admin/community/:communityId" element={<CountyAdminRoute><DepartmentCommunityPage /></CountyAdminRoute>} />
               <Route path="/profile" element={<ProfileHome />} />
               <Route path="/notifications" element={<NotificationsPage />} />
               <Route path="/community-analytics" element={<RoleRoute roles={['resident']}><ResidentAnalyticsPage /></RoleRoute>} />
 
-              {/* Verifier Screens (Guarded to verifier & admin) */}
+              {/* Verifier screens (verifier only) */}
               <Route
                 path="/verifier/queue"
                 element={
-                  <RoleRoute roles={['verifier', 'admin']}>
+                  <RoleRoute roles={['verifier']}>
                     <VerifierDashboardPage />
                   </RoleRoute>
                 }
               />
 
-              {/* Authority Screens (Guarded to authority & admin) */}
+              {/* Authority screens (authority only) */}
               <Route
                 path="/authority/assigned"
                 element={
-                  <RoleRoute roles={['authority', 'admin']}>
+                  <RoleRoute roles={['authority']}>
                     <AuthorityDashboardPage />
                   </RoleRoute>
                 }

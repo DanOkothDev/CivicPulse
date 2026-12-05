@@ -1,7 +1,7 @@
 import uuid
 
 from app.extensions import db
-from app.models import Area, Category, User
+from app.models import Area, Category, Department, User
 
 
 def test_admin_can_create_categories(client, app, token_for):
@@ -85,10 +85,12 @@ def test_admin_can_set_and_clear_area_boundary(client, app, token_for):
         db.session.commit()
 
 
-def test_admin_can_change_user_role(client, app, token_for, make_user):
+def test_admin_cannot_create_official_accounts_through_role_updates(client, app, token_for, make_user):
     email, _ = make_user('resident')
     with app.app_context():
-        user_id = User.query.filter_by(email=email).one().id
+        user = User.query.filter_by(email=email).one()
+        user_id, county_id = user.id, user.county_id
+        department_id = Department.query.filter_by(county_id=county_id).order_by(Department.id).first().id
 
     headers = {'Authorization': 'Bearer ' + token_for('admin')}
     resident_headers = {'Authorization': 'Bearer ' + token_for('resident')}
@@ -98,9 +100,12 @@ def test_admin_can_change_user_role(client, app, token_for, make_user):
     assert client.patch(path, json={'role': 'verifier'},
                         headers=resident_headers).status_code == 403
 
-    updated = client.patch(path, json={'role': 'authority'}, headers=headers)
-    assert updated.status_code == 200
-    assert updated.json['role'] == 'authority'
+    updated = client.patch(path, json={
+        'role': 'authority', 'county_id': county_id, 'department_id': department_id,
+    }, headers=headers)
+    assert updated.status_code == 403
+    with app.app_context():
+        assert User.query.get(user_id).role == 'resident'
 
     invalid = client.patch(path, json={'role': 'owner'}, headers=headers)
     missing = client.patch('/api/v1/users/99999999/role', json={'role': 'resident'}, headers=headers)
