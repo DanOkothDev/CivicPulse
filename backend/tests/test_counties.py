@@ -4,6 +4,7 @@ from geoalchemy2.elements import WKTElement
 
 from app.extensions import db
 from app.models import County, Department, Report, User
+from werkzeug.security import generate_password_hash
 
 JPEG = b'\xff\xd8\xff\xe0' + b'0' * 100
 
@@ -60,7 +61,7 @@ def create_report(client, headers, lat, lon, category_id=1):
     return client.post('/api/v1/reports', data=data, headers=headers, content_type='multipart/form-data')
 
 
-def test_registration_accepts_county_selection(client, app):
+def test_public_registration_is_disabled_even_with_county_selection(client, app):
     county_id = make_county(app, 'County A', 'county-a', (0, 0, 2, 2))
     r = client.post('/api/v1/auth/register', json={
         'name': 'Ada',
@@ -68,14 +69,8 @@ def test_registration_accepts_county_selection(client, app):
         'password': 'password123',
         'county_id': county_id,
     })
-    assert r.status_code == 201
-    assert r.json['user']['county_id'] == county_id
-    assert r.json['user']['county']['name'] == 'County A'
-    me = client.get('/api/v1/auth/me', headers={
-        'Authorization': 'Bearer ' + r.json['token'],
-    })
-    assert me.status_code == 200
-    assert me.json['county']['id'] == county_id
+    assert r.status_code == 403
+    assert r.json['error']['code'] == 'registration_closed'
 
 
 def test_counties_endpoint_returns_all_seeded_counties(client):
@@ -88,13 +83,12 @@ def test_counties_endpoint_returns_all_seeded_counties(client):
 def test_resident_can_update_county_but_not_role_or_department(client, app):
     county_a = make_county(app, 'County A', 'county-a', (0, 0, 2, 2))
     county_b = make_county(app, 'County B', 'county-b', (10, 10, 12, 12))
-    registered = client.post('/api/v1/auth/register', json={
-        'name': 'Ada',
-        'email': 'profile-county@example.com',
-        'password': 'password123',
-        'county_id': county_a,
-    })
-    headers = {'Authorization': 'Bearer ' + registered.json['token']}
+    with app.app_context():
+        user=User(name='Ada',email='profile-county@example.com',role='resident',county_id=county_a,
+                  password_hash=generate_password_hash('password123'))
+        db.session.add(user);db.session.commit()
+    login=client.post('/api/v1/auth/login',json={'email':'profile-county@example.com','password':'password123'})
+    headers = {'Authorization': 'Bearer ' + login.json['token']}
 
     updated = client.patch('/api/v1/users/me/profile', json={'county_id': county_b}, headers=headers)
     assert updated.status_code == 200

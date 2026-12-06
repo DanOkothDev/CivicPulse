@@ -11,7 +11,7 @@ from werkzeug.security import check_password_hash, generate_password_hash
 from ..auth_utils import current_user, password_change_access, serialize_user
 from ..errors import ApiError
 from ..extensions import db
-from ..models import Area, County, PasswordResetToken, User
+from ..models import Area, County, PasswordResetToken, CommunityInvitation, User
 from ..jobqueue import get_redis
 from ..email_service import send_password_reset_email
 
@@ -34,43 +34,40 @@ def _auth_response(user, status):
 
 @bp.post('/auth/register')
 def register():
+    raise ApiError('registration_closed', 'CivicPulse accounts are created by an administrator. Use your invitation link to activate an account.', 403)
+
+
+@bp.post('/auth/activate-invitation')
+def activate_invitation():
     data = _json()
-    name = str(data.get('name') or '').strip()
-    email = str(data.get('email') or '').strip().lower()
-    password = data.get('password')
-    area_id = data.get('area_id')
-    county_id = data.get('county_id')
-
-    errors = {}
-    if not name:
-        errors['name'] = 'Name is required'
-    elif len(name) > 120:
-        errors['name'] = 'Name must be 120 characters or fewer'
-    if not EMAIL_RE.match(email):
-        errors['email'] = 'Enter a valid email address'
-    if len(email) > 255:
-        errors['email'] = 'Email must be 255 characters or fewer'
-    if not isinstance(password, str) or len(password) < 8:
-        errors['password'] = 'Use at least 8 characters'
-    if area_id is not None and (not isinstance(area_id, int) or not db.session.get(Area, area_id)):
-        errors['area_id'] = 'Unknown area'
-    if county_id is not None and (not isinstance(county_id, int) or not db.session.get(County, county_id)):
-        errors['county_id'] = 'Unknown county'
-    if errors:
-        raise ApiError('validation_error', 'Please fix the highlighted fields', 422, errors)
-
-    if User.query.filter_by(email=email).first():
-        raise ApiError('email_taken', 'An account with this email already exists', 409)
-
-    # Anyone who registers is a resident. Other roles are given by an admin (or `flask create-user`).
-    user = User(name=name, email=email, role='resident', area_id=area_id, county_id=county_id,
-                password_hash=generate_password_hash(password))
+    if set(data) != {'token', 'password'}:
+        raise ApiError('validation_error', 'Send token and password', 422)
+    token, password = data.get('token'), data.get('password')
+    if not isinstance(token, str) or not token or len(token) > 256:
+        raise ApiError('invalid_invitation', 'This invitation is invalid or expired.', 400)
+    if not isinstance(password, str) or not 10 <= len(password) <= MAX_PASSWORD_LENGTH:
+        raise ApiError('validation_error', f'Use a password between 10 and {MAX_PASSWORD_LENGTH} characters', 422)
+    token_hash = hashlib.sha256(token.encode()).hexdigest()
+    _require_rate([_rate_key('ip', _client_ip()), _rate_key('invite', token_hash)], [30, 8])
+    invite = CommunityInvitation.query.filter_by(token_hash=token_hash).with_for_update().first()
+    now = datetime.now(timezone.utc)
+    if invite is None or invite.used_at is not None or invite.expires_at <= now:
+        raise ApiError('invalid_invitation', 'This invitation is invalid or expired.', 400)
+    email = invite.email.lower()
+    if User.query.filter(db.func.lower(User.email) == email).first():
+        invite.used_at = now
+        db.session.commit()
+        raise ApiError('invitation_unavailable', 'This invitation can no longer be used.', 409)
+    user = User(name=invite.name, email=email, role=invite.role, county_id=invite.county_id,
+                department_id=invite.department_id, password_hash=generate_password_hash(password),
+                is_active=True, must_change_password=False)
+    invite.used_at = now
     db.session.add(user)
     try:
         db.session.commit()
-    except IntegrityError:  # two sign-ups with the same email at the same moment
+    except IntegrityError:
         db.session.rollback()
-        raise ApiError('email_taken', 'An account with this email already exists', 409)
+        raise ApiError('invitation_unavailable', 'This invitation can no longer be used.', 409)
     return _auth_response(user, 201)
 
 
@@ -80,9 +77,12 @@ def login():
     email = str(data.get('email') or '').strip().lower()
     password = data.get('password')
     user = User.query.filter_by(email=email).first()
-    # Same message for "no such email" and "wrong password" so nobody can probe which emails exist.
-    if not user or not user.is_active or not isinstance(password, str) or not check_password_hash(user.password_hash, password):
+    # Keep unknown emails and bad passwords indistinguishable. Only reveal a
+    # revoked status after the caller proves knowledge of the account password.
+    if not user or not isinstance(password, str) or not check_password_hash(user.password_hash, password):
         raise ApiError('invalid_credentials', 'Email or password is wrong', 401)
+    if not user.is_active:
+        raise ApiError('account_revoked', 'This account has been revoked. You can request a review from CivicPulse support.', 403)
     if user.must_change_password and user.temporary_password_email_status != 'sent':
         raise ApiError('account_setup_pending', 'Your temporary password email is still being prepared. Contact your administrator if this continues.', 403)
     return _auth_response(user, 200)

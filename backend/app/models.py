@@ -29,6 +29,8 @@ class County(db.Model):
     users = db.relationship('User', back_populates='county')
     reports = db.relationship('Report', back_populates='county')
     departments = db.relationship('Department', back_populates='county')
+    community_publications = db.relationship('CommunityPublication', back_populates='county')
+    community_groups = db.relationship('CommunityGroup', back_populates='county')
 
     @staticmethod
     def ensure_seed():
@@ -110,6 +112,7 @@ class Department(db.Model):
     __table_args__ = (
         db.UniqueConstraint('county_id', 'name', name='uq_department_county_name'),
         db.UniqueConstraint('county_id', 'code', name='uq_department_county_code'),
+        db.UniqueConstraint('id', 'county_id', name='uq_department_id_county'),
         db.Index(
             'uq_department_county_name_ci',
             'county_id',
@@ -130,6 +133,8 @@ class Department(db.Model):
                 for name in DEFAULT_DEPARTMENTS:
                     db.session.add(Department(county_id=county.id, name=name, code=name.lower().replace('&', 'and').replace(' ', '-')))
         db.session.commit()
+        if inspect(db.engine).has_table('department_communities'):
+            DepartmentCommunity.ensure_seed()
 
 
 class User(db.Model):
@@ -154,6 +159,15 @@ class User(db.Model):
     county = db.relationship('County', back_populates='users')
     department = db.relationship('Department', back_populates='users')
     password_reset_tokens = db.relationship('PasswordResetToken', back_populates='user', cascade='all, delete-orphan')
+    community_publications = db.relationship(
+        'CommunityPublication', back_populates='author', foreign_keys='CommunityPublication.author_id')
+    community_comments = db.relationship('CommunityComment', back_populates='author')
+    community_groups_created = db.relationship('CommunityGroup', back_populates='creator')
+    community_group_memberships = db.relationship('CommunityGroupMembership', back_populates='user')
+    community_reactions = db.relationship('CommunityReaction', back_populates='user')
+    community_flags = db.relationship('CommunityContentFlag', back_populates='reporter')
+    community_moderation_actions = db.relationship(
+        'CommunityModerationAction', back_populates='actor', foreign_keys='CommunityModerationAction.actor_id')
     __table_args__ = (db.CheckConstraint(f'role IN ({_in(ROLES)})', name='ck_users_role'),)
 
 
@@ -349,4 +363,533 @@ class DuplicateSuggestion(db.Model):
         db.UniqueConstraint('report_id', 'candidate_id', name='uq_duplicate_suggestion'),
         db.CheckConstraint('score >= 0 AND score <= 1', name='ck_duplicate_score'),
         db.Index('ix_duplicate_suggestions_report', 'report_id', 'score'),
+    )
+
+
+class CommunityGroup(db.Model):
+    """A discoverable group inside one county community."""
+    __tablename__ = 'community_groups'
+    id = db.Column(db.Integer, primary_key=True)
+    county_id = db.Column(db.Integer, db.ForeignKey('counties.id', ondelete='CASCADE'), nullable=False)
+    creator_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False)
+    name = db.Column(db.String(120), nullable=False)
+    description = db.Column(db.String(1000), nullable=False, default='')
+    hidden_at = db.Column(db.DateTime(timezone=True))
+    created_at = db.Column(db.DateTime(timezone=True), default=now, nullable=False)
+    updated_at = db.Column(db.DateTime(timezone=True), default=now, onupdate=now, nullable=False)
+
+    county = db.relationship('County', back_populates='community_groups')
+    creator = db.relationship('User', back_populates='community_groups_created')
+    memberships = db.relationship('CommunityGroupMembership', back_populates='group', cascade='all, delete-orphan')
+    publications = db.relationship(
+        'CommunityPublication', back_populates='group', overlaps='community_publications')
+
+    __table_args__ = (
+        db.UniqueConstraint('county_id', 'name', name='uq_community_group_county_name'),
+        db.UniqueConstraint('id', 'county_id', name='uq_community_group_id_county'),
+        db.Index('ix_community_groups_county_created', 'county_id', 'created_at', 'id'),
+    )
+
+
+class CommunityGroupMembership(db.Model):
+    __tablename__ = 'community_group_memberships'
+    id = db.Column(db.Integer, primary_key=True)
+    group_id = db.Column(db.Integer, db.ForeignKey('community_groups.id', ondelete='CASCADE'), nullable=False)
+    user_id = db.Column(db.Integer, db.ForeignKey('users.id', ondelete='CASCADE'), nullable=False)
+    role = db.Column(db.String(16), nullable=False, default='member')
+    status = db.Column(db.String(16), nullable=False, default='active')
+    joined_at = db.Column(db.DateTime(timezone=True), default=now, nullable=False)
+    left_at = db.Column(db.DateTime(timezone=True))
+
+    group = db.relationship('CommunityGroup', back_populates='memberships')
+    user = db.relationship('User', back_populates='community_group_memberships')
+
+    __table_args__ = (
+        db.UniqueConstraint('group_id', 'user_id', name='uq_community_group_membership_user'),
+        db.CheckConstraint("role IN ('member', 'moderator')", name='ck_community_group_membership_role'),
+        db.CheckConstraint("status IN ('active', 'left')", name='ck_community_group_membership_status'),
+        db.CheckConstraint("(status = 'active' AND left_at IS NULL) OR (status = 'left' AND left_at IS NOT NULL)",
+                           name='ck_community_group_membership_left_at'),
+        db.Index('ix_community_group_memberships_user_status', 'user_id', 'status', 'group_id'),
+    )
+
+
+class CommunityPublication(db.Model):
+    """A resident-authored county post or claim, optionally scoped to a group."""
+    __tablename__ = 'community_publications'
+    id = db.Column(db.Integer, primary_key=True)
+    county_id = db.Column(db.Integer, db.ForeignKey('counties.id', ondelete='CASCADE'), nullable=False)
+    author_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False)
+    # Keep group-scoped content private if its group still has publications; groups
+    # cannot be deleted out from underneath their discussion history.
+    group_id = db.Column(db.Integer)
+    content_type = db.Column(db.String(12), nullable=False)
+    title = db.Column(db.String(180))
+    body = db.Column(db.Text, nullable=False)
+    category_id = db.Column(db.Integer, db.ForeignKey('categories.id', ondelete='SET NULL'))
+    area_id = db.Column(db.Integer, db.ForeignKey('areas.id', ondelete='SET NULL'))
+    location = db.Column(Geography('POINT', srid=4326), nullable=True)
+    hidden_at = db.Column(db.DateTime(timezone=True))
+    deleted_at = db.Column(db.DateTime(timezone=True))
+    created_at = db.Column(db.DateTime(timezone=True), default=now, nullable=False)
+    updated_at = db.Column(db.DateTime(timezone=True), default=now, onupdate=now, nullable=False)
+
+    county = db.relationship('County', back_populates='community_publications', overlaps='publications')
+    author = db.relationship('User', back_populates='community_publications', foreign_keys=[author_id])
+    group = db.relationship(
+        'CommunityGroup', back_populates='publications', overlaps='community_publications,county')
+    category = db.relationship('Category')
+    area = db.relationship('Area')
+    attachments = db.relationship('CommunityAttachment', back_populates='publication', cascade='all, delete-orphan')
+    comments = db.relationship('CommunityComment', back_populates='publication', cascade='all, delete-orphan')
+    reactions = db.relationship('CommunityReaction', back_populates='publication', cascade='all, delete-orphan')
+
+    __table_args__ = (
+        db.CheckConstraint("content_type IN ('post', 'claim')", name='ck_community_publication_type'),
+        db.CheckConstraint("content_type != 'claim' OR (title IS NOT NULL AND category_id IS NOT NULL)",
+                           name='ck_community_claim_required_fields'),
+        db.ForeignKeyConstraint(['group_id', 'county_id'],
+                                ['community_groups.id', 'community_groups.county_id'],
+                                name='fk_community_publication_group_county'),
+        db.UniqueConstraint('id', 'county_id', name='uq_community_publication_id_county'),
+        db.Index('ix_community_publications_county_group_created', 'county_id', 'group_id', 'created_at', 'id'),
+        db.Index('ix_community_publications_author_created', 'author_id', 'created_at'),
+    )
+
+
+class CommunityAttachment(db.Model):
+    __tablename__ = 'community_attachments'
+    id = db.Column(db.Integer, primary_key=True)
+    publication_id = db.Column(db.Integer, db.ForeignKey('community_publications.id', ondelete='CASCADE'), nullable=False)
+    uploaded_by_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False)
+    storage_key = db.Column(db.String(255), nullable=False, unique=True)
+    original_name = db.Column(db.String(255), nullable=False)
+    content_type = db.Column(db.String(32), nullable=False)
+    size_bytes = db.Column(db.Integer, nullable=False)
+    created_at = db.Column(db.DateTime(timezone=True), default=now, nullable=False)
+
+    publication = db.relationship('CommunityPublication', back_populates='attachments')
+    uploaded_by = db.relationship('User')
+
+    __table_args__ = (
+        db.CheckConstraint("content_type IN ('image/jpeg', 'image/png')", name='ck_community_attachment_content_type'),
+        db.CheckConstraint('size_bytes > 0 AND size_bytes <= 5242880', name='ck_community_attachment_size'),
+        db.Index('ix_community_attachments_publication', 'publication_id', 'id'),
+    )
+
+
+class CommunityComment(db.Model):
+    __tablename__ = 'community_comments'
+    id = db.Column(db.Integer, primary_key=True)
+    publication_id = db.Column(db.Integer, nullable=False)
+    county_id = db.Column(db.Integer, nullable=False)
+    author_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False)
+    parent_comment_id = db.Column(db.Integer)
+    body = db.Column(db.String(2000), nullable=False)
+    hidden_at = db.Column(db.DateTime(timezone=True))
+    deleted_at = db.Column(db.DateTime(timezone=True))
+    created_at = db.Column(db.DateTime(timezone=True), default=now, nullable=False)
+    updated_at = db.Column(db.DateTime(timezone=True), default=now, onupdate=now, nullable=False)
+
+    publication = db.relationship(
+        'CommunityPublication', back_populates='comments', foreign_keys=[publication_id],
+        overlaps='parent,replies')
+    author = db.relationship('User', back_populates='community_comments')
+    parent = db.relationship(
+        'CommunityComment', foreign_keys=[parent_comment_id], remote_side=[id],
+        back_populates='replies', overlaps='publication,comments')
+    replies = db.relationship('CommunityComment', back_populates='parent', overlaps='publication,comments')
+
+    __table_args__ = (
+        db.CheckConstraint('parent_comment_id IS NULL OR parent_comment_id != id',
+                           name='ck_community_comment_not_own_parent'),
+        db.ForeignKeyConstraint(['publication_id', 'county_id'],
+                                ['community_publications.id', 'community_publications.county_id'],
+                                name='fk_community_comment_publication_county', ondelete='CASCADE'),
+        db.ForeignKeyConstraint(['parent_comment_id', 'publication_id'],
+                                ['community_comments.id', 'community_comments.publication_id'],
+                                name='fk_community_comment_parent_same_publication', ondelete='CASCADE'),
+        db.UniqueConstraint('id', 'county_id', name='uq_community_comment_id_county'),
+        db.UniqueConstraint('id', 'publication_id', name='uq_community_comment_id_publication'),
+        db.Index('ix_community_comments_publication_created', 'publication_id', 'created_at', 'id'),
+        db.Index('ix_community_comments_parent', 'parent_comment_id', 'created_at'),
+    )
+
+
+class CommunityReaction(db.Model):
+    __tablename__ = 'community_reactions'
+    id = db.Column(db.Integer, primary_key=True)
+    publication_id = db.Column(db.Integer, db.ForeignKey('community_publications.id', ondelete='CASCADE'), nullable=False)
+    user_id = db.Column(db.Integer, db.ForeignKey('users.id', ondelete='CASCADE'), nullable=False)
+    reaction = db.Column(db.String(12), nullable=False)
+    created_at = db.Column(db.DateTime(timezone=True), default=now, nullable=False)
+    updated_at = db.Column(db.DateTime(timezone=True), default=now, onupdate=now, nullable=False)
+
+    publication = db.relationship('CommunityPublication', back_populates='reactions')
+    user = db.relationship('User', back_populates='community_reactions')
+
+    __table_args__ = (
+        db.UniqueConstraint('publication_id', 'user_id', name='uq_community_reaction_per_user'),
+        db.CheckConstraint("reaction IN ('support', 'disagree')", name='ck_community_reaction_type'),
+        db.Index('ix_community_reactions_publication', 'publication_id', 'reaction'),
+    )
+
+
+class CommunityContentFlag(db.Model):
+    __tablename__ = 'community_content_flags'
+    id = db.Column(db.Integer, primary_key=True)
+    county_id = db.Column(db.Integer, db.ForeignKey('counties.id', ondelete='CASCADE'), nullable=False)
+    reporter_id = db.Column(db.Integer, db.ForeignKey('users.id', ondelete='CASCADE'), nullable=False)
+    publication_id = db.Column(db.Integer)
+    comment_id = db.Column(db.Integer)
+    reason = db.Column(db.String(24), nullable=False)
+    details = db.Column(db.String(1000))
+    status = db.Column(db.String(16), nullable=False, default='open')
+    created_at = db.Column(db.DateTime(timezone=True), default=now, nullable=False)
+    updated_at = db.Column(db.DateTime(timezone=True), default=now, onupdate=now, nullable=False)
+
+    county = db.relationship('County')
+    reporter = db.relationship('User', back_populates='community_flags')
+    publication = db.relationship('CommunityPublication', foreign_keys=[publication_id], overlaps='county')
+    comment = db.relationship('CommunityComment', foreign_keys=[comment_id], overlaps='county')
+    actions = db.relationship(
+        'CommunityModerationAction', back_populates='flag', cascade='all, delete-orphan',
+        foreign_keys='CommunityModerationAction.flag_id',
+    )
+
+    __table_args__ = (
+        db.CheckConstraint('(publication_id IS NOT NULL AND comment_id IS NULL) OR '
+                           '(publication_id IS NULL AND comment_id IS NOT NULL)',
+                           name='ck_community_flag_one_target'),
+        db.CheckConstraint("reason IN ('misinformation', 'harassment', 'spam', 'other')",
+                           name='ck_community_flag_reason'),
+        db.CheckConstraint("status IN ('open', 'dismissed', 'actioned')", name='ck_community_flag_status'),
+        db.UniqueConstraint('reporter_id', 'publication_id', name='uq_community_flag_reporter_publication'),
+        db.UniqueConstraint('reporter_id', 'comment_id', name='uq_community_flag_reporter_comment'),
+        db.ForeignKeyConstraint(['publication_id', 'county_id'],
+                                ['community_publications.id', 'community_publications.county_id'],
+                                name='fk_community_flag_publication_county', ondelete='CASCADE'),
+        db.ForeignKeyConstraint(['comment_id', 'county_id'],
+                                ['community_comments.id', 'community_comments.county_id'],
+                                name='fk_community_flag_comment_county', ondelete='CASCADE'),
+        db.UniqueConstraint('id', 'county_id', name='uq_community_flag_id_county'),
+        db.Index('ix_community_flags_county_status_created', 'county_id', 'status', 'created_at', 'id'),
+    )
+
+
+class CommunityModerationAction(db.Model):
+    __tablename__ = 'community_moderation_actions'
+    id = db.Column(db.Integer, primary_key=True)
+    county_id = db.Column(db.Integer, db.ForeignKey('counties.id', ondelete='CASCADE'), nullable=False)
+    actor_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False)
+    flag_id = db.Column(db.Integer, db.ForeignKey('community_content_flags.id', ondelete='SET NULL'))
+    publication_id = db.Column(db.Integer, db.ForeignKey('community_publications.id', ondelete='SET NULL'))
+    comment_id = db.Column(db.Integer, db.ForeignKey('community_comments.id', ondelete='SET NULL'))
+    group_id = db.Column(db.Integer, db.ForeignKey('community_groups.id', ondelete='SET NULL'))
+    action = db.Column(db.String(28), nullable=False)
+    reason = db.Column(db.String(1000))
+    new_owner_id = db.Column(db.Integer, db.ForeignKey('users.id'))
+    created_at = db.Column(db.DateTime(timezone=True), default=now, nullable=False)
+
+    county = db.relationship('County')
+    actor = db.relationship('User', back_populates='community_moderation_actions', foreign_keys=[actor_id])
+    new_owner = db.relationship('User', foreign_keys=[new_owner_id])
+    flag = db.relationship('CommunityContentFlag', back_populates='actions', foreign_keys=[flag_id], overlaps='county')
+    publication = db.relationship('CommunityPublication', foreign_keys=[publication_id], overlaps='county')
+    comment = db.relationship('CommunityComment', foreign_keys=[comment_id], overlaps='county')
+    group = db.relationship('CommunityGroup', foreign_keys=[group_id], overlaps='county')
+
+    __table_args__ = (
+        db.CheckConstraint("action IN ('dismissed', 'hidden', 'restored', 'ownership_reassigned')",
+                           name='ck_community_moderation_action'),
+        db.CheckConstraint(
+            "(action = 'ownership_reassigned' AND group_id IS NOT NULL AND new_owner_id IS NOT NULL) OR "
+            "(action != 'ownership_reassigned' AND new_owner_id IS NULL)",
+            name='ck_community_moderation_owner_action',
+        ),
+        db.ForeignKeyConstraint(['flag_id', 'county_id'],
+                                ['community_content_flags.id', 'community_content_flags.county_id'],
+                                name='fk_community_action_flag_county'),
+        db.ForeignKeyConstraint(['publication_id', 'county_id'],
+                                ['community_publications.id', 'community_publications.county_id'],
+                                name='fk_community_action_publication_county'),
+        db.ForeignKeyConstraint(['comment_id', 'county_id'],
+                                ['community_comments.id', 'community_comments.county_id'],
+                                name='fk_community_action_comment_county'),
+        db.ForeignKeyConstraint(['group_id', 'county_id'],
+                                ['community_groups.id', 'community_groups.county_id'],
+                                name='fk_community_action_group_county'),
+        db.Index('ix_community_moderation_actions_county_created', 'county_id', 'created_at', 'id'),
+        db.Index('ix_community_moderation_actions_flag', 'flag_id', 'created_at'),
+    )
+
+
+# Official department Communities. The older resident-created group tables above
+# are retained as legacy data; these tables are the active civic workflow.
+class DepartmentCommunity(db.Model):
+    __tablename__ = 'department_communities'
+    id = db.Column(db.Integer, primary_key=True)
+    department_id = db.Column(db.Integer, db.ForeignKey('departments.id', ondelete='CASCADE'), nullable=False, unique=True)
+    county_id = db.Column(db.Integer, db.ForeignKey('counties.id', ondelete='CASCADE'), nullable=False)
+    created_at = db.Column(db.DateTime(timezone=True), default=now, nullable=False)
+    archived_at = db.Column(db.DateTime(timezone=True))
+    department = db.relationship('Department', foreign_keys=[department_id])
+    county = db.relationship('County')
+    memberships = db.relationship('DepartmentCommunityMembership', back_populates='community', cascade='all, delete-orphan')
+    __table_args__ = (
+        db.UniqueConstraint('id', 'county_id', name='uq_department_community_id_county'),
+        db.UniqueConstraint('id', 'department_id', 'county_id', name='uq_department_community_department_county'),
+        db.ForeignKeyConstraint(['department_id', 'county_id'], ['departments.id', 'departments.county_id'], name='fk_community_department_county'),
+    )
+
+    @staticmethod
+    def ensure_seed():
+        """Idempotently provision one official community for every department."""
+        if not inspect(db.engine).has_table('department_communities'):
+            return
+        existing = {row.department_id for row in DepartmentCommunity.query.all()}
+        for department in Department.query.order_by(Department.id).all():
+            if department.id not in existing:
+                db.session.add(DepartmentCommunity(department_id=department.id, county_id=department.county_id))
+        db.session.commit()
+
+
+class DepartmentCommunityMembership(db.Model):
+    __tablename__ = 'department_community_memberships'
+    id = db.Column(db.Integer, primary_key=True)
+    community_id = db.Column(db.Integer, db.ForeignKey('department_communities.id', ondelete='CASCADE'), nullable=False)
+    user_id = db.Column(db.Integer, db.ForeignKey('users.id', ondelete='CASCADE'), nullable=False)
+    joined_at = db.Column(db.DateTime(timezone=True), default=now, nullable=False)
+    left_at = db.Column(db.DateTime(timezone=True))
+    community = db.relationship('DepartmentCommunity', back_populates='memberships')
+    user = db.relationship('User')
+    __table_args__ = (
+        db.UniqueConstraint('community_id', 'user_id', name='uq_department_community_member'),
+    )
+
+
+class CommunityPublicFeedback(db.Model):
+    __tablename__ = 'community_public_feedback'
+    id = db.Column(db.Integer, primary_key=True)
+    community_id = db.Column(db.Integer, nullable=False)
+    county_id = db.Column(db.Integer, nullable=False)
+    department_id = db.Column(db.Integer, nullable=False)
+    author_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False)
+    category = db.Column(db.String(24), nullable=False)
+    title = db.Column(db.String(180), nullable=False)
+    body = db.Column(db.Text, nullable=False)
+    status = db.Column(db.String(32), nullable=False, default='submitted')
+    assigned_verifier_id = db.Column(db.Integer, db.ForeignKey('users.id', ondelete='SET NULL'))
+    hidden_at = db.Column(db.DateTime(timezone=True))
+    created_at = db.Column(db.DateTime(timezone=True), default=now, nullable=False)
+    updated_at = db.Column(db.DateTime(timezone=True), default=now, onupdate=now, nullable=False)
+    community = db.relationship('DepartmentCommunity')
+    author = db.relationship('User', foreign_keys=[author_id])
+    verifier = db.relationship('User', foreign_keys=[assigned_verifier_id])
+    __table_args__ = (
+        db.ForeignKeyConstraint(['community_id', 'department_id', 'county_id'], ['department_communities.id', 'department_communities.department_id', 'department_communities.county_id'], name='fk_public_feedback_community_department_county', ondelete='CASCADE'),
+        db.ForeignKeyConstraint(['department_id', 'county_id'], ['departments.id', 'departments.county_id'], name='fk_public_feedback_department_county'),
+        db.CheckConstraint("category IN ('complaint','suggestion','positive','general')", name='ck_public_feedback_category'),
+        db.CheckConstraint("status IN ('submitted','under_review','awaiting_clarification','in_progress','resolved','rejected','closed')", name='ck_public_feedback_status'),
+        db.UniqueConstraint('id', 'community_id', name='uq_public_feedback_id_community'),
+        db.UniqueConstraint('id', 'county_id', name='uq_public_feedback_id_county'),
+        db.Index('ix_public_feedback_department_status', 'department_id', 'status', 'created_at'),
+    )
+
+
+class CommunityPrivateFeedback(db.Model):
+    __tablename__ = 'community_private_feedback'
+    id = db.Column(db.Integer, primary_key=True)
+    community_id = db.Column(db.Integer, nullable=False)
+    county_id = db.Column(db.Integer, nullable=False)
+    department_id = db.Column(db.Integer, nullable=False)
+    author_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False)
+    category = db.Column(db.String(24), nullable=False)
+    title = db.Column(db.String(180), nullable=False)
+    body = db.Column(db.Text, nullable=False)
+    status = db.Column(db.String(32), nullable=False, default='submitted')
+    assigned_verifier_id = db.Column(db.Integer, db.ForeignKey('users.id', ondelete='SET NULL'))
+    hidden_at = db.Column(db.DateTime(timezone=True))
+    created_at = db.Column(db.DateTime(timezone=True), default=now, nullable=False)
+    updated_at = db.Column(db.DateTime(timezone=True), default=now, onupdate=now, nullable=False)
+    community = db.relationship('DepartmentCommunity')
+    author = db.relationship('User', foreign_keys=[author_id])
+    verifier = db.relationship('User', foreign_keys=[assigned_verifier_id])
+    __table_args__ = (
+        db.ForeignKeyConstraint(['community_id', 'department_id', 'county_id'], ['department_communities.id', 'department_communities.department_id', 'department_communities.county_id'], name='fk_private_feedback_community_department_county', ondelete='CASCADE'),
+        db.ForeignKeyConstraint(['department_id', 'county_id'], ['departments.id', 'departments.county_id'], name='fk_private_feedback_department_county'),
+        db.CheckConstraint("category IN ('complaint','suggestion','positive','general')", name='ck_private_feedback_category'),
+        db.CheckConstraint("status IN ('submitted','under_review','awaiting_clarification','in_progress','resolved','rejected','closed')", name='ck_private_feedback_status'),
+        db.Index('ix_private_feedback_department_status', 'department_id', 'status', 'created_at'),
+        db.Index('ix_private_feedback_author_created', 'author_id', 'created_at'),
+    )
+
+
+class CommunityFeedbackResponse(db.Model):
+    __tablename__ = 'community_feedback_responses'
+    id = db.Column(db.Integer, primary_key=True)
+    public_feedback_id = db.Column(db.Integer)
+    private_feedback_id = db.Column(db.Integer, db.ForeignKey('community_private_feedback.id', ondelete='CASCADE'))
+    author_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False)
+    body = db.Column(db.Text, nullable=False)
+    is_official = db.Column(db.Boolean, nullable=False, default=True)
+    created_at = db.Column(db.DateTime(timezone=True), default=now, nullable=False)
+    public_feedback = db.relationship('CommunityPublicFeedback')
+    private_feedback = db.relationship('CommunityPrivateFeedback')
+    author = db.relationship('User')
+    __table_args__ = (
+        db.CheckConstraint('(public_feedback_id IS NOT NULL AND private_feedback_id IS NULL) OR (public_feedback_id IS NULL AND private_feedback_id IS NOT NULL)', name='ck_feedback_response_one_target'),
+        db.ForeignKeyConstraint(['public_feedback_id'], ['community_public_feedback.id'], ondelete='CASCADE'),
+        db.Index('ix_feedback_responses_public', 'public_feedback_id', 'created_at'),
+        db.Index('ix_feedback_responses_private', 'private_feedback_id', 'created_at'),
+    )
+
+
+class CommunityFeedbackComment(db.Model):
+    __tablename__ = 'community_feedback_comments'
+    id = db.Column(db.Integer, primary_key=True)
+    feedback_id = db.Column(db.Integer, nullable=False)
+    community_id = db.Column(db.Integer, nullable=False)
+    county_id = db.Column(db.Integer, nullable=False)
+    author_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False)
+    body = db.Column(db.String(2000), nullable=False)
+    created_at = db.Column(db.DateTime(timezone=True), default=now, nullable=False)
+    deleted_at = db.Column(db.DateTime(timezone=True))
+    hidden_at = db.Column(db.DateTime(timezone=True))
+    author = db.relationship('User')
+    __table_args__ = (
+        db.ForeignKeyConstraint(['feedback_id', 'community_id'], ['community_public_feedback.id', 'community_public_feedback.community_id'], name='fk_feedback_comment_public_community', ondelete='CASCADE'),
+        db.ForeignKeyConstraint(['feedback_id', 'county_id'], ['community_public_feedback.id', 'community_public_feedback.county_id'], name='fk_feedback_comment_public_county', ondelete='CASCADE'),
+        db.UniqueConstraint('id', 'county_id', name='uq_feedback_comment_id_county'),
+        db.Index('ix_feedback_comments_feedback', 'feedback_id', 'created_at'),
+    )
+
+
+class CommunityFeedbackFollow(db.Model):
+    __tablename__ = 'community_feedback_follows'
+    id = db.Column(db.Integer, primary_key=True)
+    feedback_id = db.Column(db.Integer, db.ForeignKey('community_public_feedback.id', ondelete='CASCADE'), nullable=False)
+    user_id = db.Column(db.Integer, db.ForeignKey('users.id', ondelete='CASCADE'), nullable=False)
+    created_at = db.Column(db.DateTime(timezone=True), default=now, nullable=False)
+    __table_args__ = (
+        db.UniqueConstraint('feedback_id', 'user_id', name='uq_community_feedback_follow'),
+        db.Index('ix_feedback_follows_user', 'user_id', 'feedback_id'),
+    )
+
+
+class CommunityFeedbackStatusEvent(db.Model):
+    __tablename__ = 'community_feedback_status_events'
+    id = db.Column(db.Integer, primary_key=True)
+    public_feedback_id = db.Column(db.Integer, db.ForeignKey('community_public_feedback.id', ondelete='CASCADE'))
+    private_feedback_id = db.Column(db.Integer, db.ForeignKey('community_private_feedback.id', ondelete='CASCADE'))
+    actor_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False)
+    old_status = db.Column(db.String(32))
+    new_status = db.Column(db.String(32), nullable=False)
+    note = db.Column(db.String(2000))
+    created_at = db.Column(db.DateTime(timezone=True), default=now, nullable=False)
+    actor = db.relationship('User')
+    __table_args__ = (
+        db.CheckConstraint('(public_feedback_id IS NOT NULL AND private_feedback_id IS NULL) OR (public_feedback_id IS NULL AND private_feedback_id IS NOT NULL)', name='ck_feedback_status_one_target'),
+        db.Index('ix_feedback_status_public', 'public_feedback_id', 'created_at'),
+        db.Index('ix_feedback_status_private', 'private_feedback_id', 'created_at'),
+    )
+
+
+class CommunityFeedbackVerification(db.Model):
+    __tablename__ = 'community_feedback_verifications'
+    id = db.Column(db.Integer, primary_key=True)
+    public_feedback_id = db.Column(db.Integer, db.ForeignKey('community_public_feedback.id', ondelete='CASCADE'))
+    private_feedback_id = db.Column(db.Integer, db.ForeignKey('community_private_feedback.id', ondelete='CASCADE'))
+    verifier_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False)
+    assigned_by_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False)
+    outcome = db.Column(db.String(24))
+    notes = db.Column(db.String(2000))
+    created_at = db.Column(db.DateTime(timezone=True), default=now, nullable=False)
+    completed_at = db.Column(db.DateTime(timezone=True))
+    verifier = db.relationship('User', foreign_keys=[verifier_id])
+    assigned_by = db.relationship('User', foreign_keys=[assigned_by_id])
+    __table_args__ = (
+        db.CheckConstraint('(public_feedback_id IS NOT NULL AND private_feedback_id IS NULL) OR (public_feedback_id IS NULL AND private_feedback_id IS NOT NULL)', name='ck_feedback_verification_one_target'),
+        db.CheckConstraint("outcome IS NULL OR outcome IN ('verified','not_verified','needs_clarification')", name='ck_feedback_verification_outcome'),
+        db.UniqueConstraint('public_feedback_id', 'verifier_id', name='uq_public_feedback_verifier'),
+        db.UniqueConstraint('private_feedback_id', 'verifier_id', name='uq_private_feedback_verifier'),
+    )
+
+
+class CommunityAnnouncement(db.Model):
+    __tablename__ = 'community_announcements'
+    id = db.Column(db.Integer, primary_key=True)
+    community_id = db.Column(db.Integer, nullable=False)
+    county_id = db.Column(db.Integer, nullable=False)
+    department_id = db.Column(db.Integer, nullable=False)
+    author_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False)
+    title = db.Column(db.String(180), nullable=False)
+    body = db.Column(db.Text, nullable=False)
+    created_at = db.Column(db.DateTime(timezone=True), default=now, nullable=False)
+    updated_at = db.Column(db.DateTime(timezone=True), default=now, onupdate=now, nullable=False)
+    archived_at = db.Column(db.DateTime(timezone=True))
+    author = db.relationship('User')
+    __table_args__ = (
+        db.ForeignKeyConstraint(['community_id', 'department_id', 'county_id'], ['department_communities.id', 'department_communities.department_id', 'department_communities.county_id'], name='fk_announcement_community_department_county', ondelete='CASCADE'),
+        db.ForeignKeyConstraint(['department_id', 'county_id'], ['departments.id', 'departments.county_id'], name='fk_announcement_department_county'),
+        db.Index('ix_community_announcements_feed', 'community_id', 'archived_at', 'created_at'),
+    )
+
+
+class CommunityInvitation(db.Model):
+    __tablename__ = 'community_invitations'
+    id = db.Column(db.Integer, primary_key=True)
+    email = db.Column(db.String(255), nullable=False, index=True)
+    name = db.Column(db.String(120), nullable=False)
+    role = db.Column(db.String(20), nullable=False)
+    county_id = db.Column(db.Integer, db.ForeignKey('counties.id', ondelete='CASCADE'), nullable=False)
+    department_id = db.Column(db.Integer)
+    token_hash = db.Column(db.String(64), nullable=False, unique=True, index=True)
+    invited_by_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False)
+    expires_at = db.Column(db.DateTime(timezone=True), nullable=False)
+    used_at = db.Column(db.DateTime(timezone=True))
+    created_at = db.Column(db.DateTime(timezone=True), default=now, nullable=False)
+    __table_args__ = (
+        db.CheckConstraint("role IN ('resident','verifier','authority','admin')", name='ck_community_invitation_role'),
+        db.CheckConstraint("(role = 'authority' AND department_id IS NOT NULL) OR (role != 'authority' AND department_id IS NULL)", name='ck_community_invitation_department_role'),
+        db.ForeignKeyConstraint(['department_id', 'county_id'], ['departments.id', 'departments.county_id'], name='fk_community_invitation_department_county'),
+        db.Index('ix_community_invitation_open', 'email', 'used_at', 'expires_at'),
+    )
+
+
+class DepartmentCommunityAudit(db.Model):
+    __tablename__ = 'department_community_audits'
+    id = db.Column(db.Integer, primary_key=True)
+    community_id = db.Column(db.Integer, nullable=False)
+    county_id = db.Column(db.Integer, nullable=False)
+    actor_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False)
+    target_user_id = db.Column(db.Integer, db.ForeignKey('users.id', ondelete='SET NULL'))
+    action = db.Column(db.String(32), nullable=False)
+    details = db.Column(db.JSON)
+    created_at = db.Column(db.DateTime(timezone=True), default=now, nullable=False)
+    actor = db.relationship('User', foreign_keys=[actor_id])
+    target_user = db.relationship('User', foreign_keys=[target_user_id])
+    __table_args__ = (
+        db.ForeignKeyConstraint(['community_id', 'county_id'], ['department_communities.id', 'department_communities.county_id'], name='fk_department_community_audit_county', ondelete='CASCADE'),
+        db.Index('ix_department_community_audit_scope', 'county_id', 'created_at'),
+    )
+
+
+class CommunityFeedbackModerationAction(db.Model):
+    __tablename__ = 'community_feedback_moderation_actions'
+    id = db.Column(db.Integer, primary_key=True)
+    county_id = db.Column(db.Integer, db.ForeignKey('counties.id', ondelete='CASCADE'), nullable=False)
+    public_feedback_id = db.Column(db.Integer)
+    comment_id = db.Column(db.Integer)
+    actor_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False)
+    action = db.Column(db.String(16), nullable=False)
+    reason = db.Column(db.String(1000))
+    created_at = db.Column(db.DateTime(timezone=True), default=now, nullable=False)
+    actor = db.relationship('User')
+    __table_args__ = (
+        db.CheckConstraint('(public_feedback_id IS NOT NULL AND comment_id IS NULL) OR (public_feedback_id IS NULL AND comment_id IS NOT NULL)', name='ck_feedback_moderation_one_target'),
+        db.CheckConstraint("action IN ('hidden','restored')", name='ck_feedback_moderation_action'),
+        db.ForeignKeyConstraint(['public_feedback_id', 'county_id'], ['community_public_feedback.id', 'community_public_feedback.county_id'], name='fk_feedback_moderation_public_county', ondelete='CASCADE'),
+        db.ForeignKeyConstraint(['comment_id', 'county_id'], ['community_feedback_comments.id', 'community_feedback_comments.county_id'], name='fk_feedback_moderation_comment_county', ondelete='CASCADE'),
+        db.Index('ix_feedback_moderation_county_created', 'county_id', 'created_at'),
     )

@@ -1,6 +1,8 @@
 from .analytics import bp as analytics_bp
 from .auth import bp as auth_bp
 from .classification_feedback import bp as classification_feedback_bp
+from .community import bp as community_bp
+from .department_community import bp as department_community_bp
 from .civicai import bp as civicai_bp
 from .counties import bp as counties_bp
 from .duplicates import bp as duplicates_bp
@@ -25,6 +27,8 @@ def register_blueprints(app):
         counties_bp,
         auth_bp,
         reports_bp,
+        community_bp,
+        department_community_bp,
         classification_feedback_bp,
         civicai_bp,
         workflow_bp,

@@ -441,7 +441,9 @@ export default function ResidentProfilePage() {
               </div>
 
               <div className="mt-5 grid gap-4 md:grid-cols-2">
-                {(roleFeatureGuides[user?.role] || roleFeatureGuides.resident).map(
+                {(user?.role === 'admin' && user?.county_id == null
+                  ? roleFeatureGuides.nationalAdmin
+                  : roleFeatureGuides[user?.role] || roleFeatureGuides.resident).map(
                   ({ name, description, howTo, icon: Icon, to }) => (
                   <article key={name} className="rounded-2xl border border-[#cfe9f0] bg-[#E6F5F8] p-4">
                     <div className="flex items-center gap-3">

@@ -9,16 +9,15 @@ const tips = {
     '/report/new': 'A clear location, useful photo and concise description help verifiers assess your report.',
     '/my-reports': 'Follow a report to receive relevant progress updates, even when you did not submit it.',
     '/community-map': 'The map helps explore reports by location; hotspot analytics are available to authority and admin roles.',
+    '/communities': 'Browse official communities for departments in your county. Join a community to participate in its public discussion and view its announcements.',
   },
   verifier: {
     '/verifier/queue': 'Review the report details and AI suggestion, then verify or reject it. Similarity suggestions are for human review and do not reject reports automatically.',
+    '/verifier/community': 'Department communities show public discussions and official announcements available to your verifier account. Private feedback is limited to authorized departmental personnel.',
   },
   authority: {
     '/authority/assigned': 'Update the status of your assigned work as repairs progress so report followers can stay informed.',
-  },
-  admin: {
-    '/admin': 'Use the dashboard sections to manage users, report assignments, categories, wards and hotspot analysis.',
-    '/analytics': 'Hotspot clusters summarize recurring report locations and can be recomputed from the admin dashboard.',
+    '/authority/community': 'Use your assigned department community to review feedback, send official responses, update feedback status, and publish service announcements.',
   },
 };
 
@@ -28,7 +27,15 @@ export default function ContextualTip() {
   const [dismissed, setDismissed] = useState(false);
   const role = user?.role || 'resident';
   const key = `civicpulse-tip-dismissed:${role}:${pathname}`;
-  const tip = tips[role]?.[pathname];
+  const tip = role === 'admin'
+    ? (user?.county_id == null
+      ? (pathname === '/admin' ? 'National Administration provides national analytics and official account onboarding. County Administrators manage routine community operations and county accounts.' : null)
+      : (pathname === '/admin'
+        ? 'Use the county workspace to manage county accounts, departments, reports, and reference data. Use Communities for county community provisioning and membership oversight.'
+        : pathname === '/admin/community'
+          ? 'Provision missing official department communities, oversee their memberships, and review county Community audit records.'
+          : null))
+    : tips[role]?.[pathname];
 
   useEffect(() => {
     setDismissed(window.sessionStorage.getItem(key) === 'true');

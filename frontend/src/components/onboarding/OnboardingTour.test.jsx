@@ -24,6 +24,7 @@ const originalInnerHeight = Object.getOwnPropertyDescriptor(window, 'innerHeight
 function TourPage() {
   const { pathname } = useLocation();
   const navigate = useNavigate();
+  const { user } = useAuth();
   const [selectedReport, setSelectedReport] = useState(false);
 
   if (pathname === '/dashboard') {
@@ -95,29 +96,41 @@ function TourPage() {
       </div>
     );
   }
+  if (pathname === '/admin' && user?.role === 'admin' && user?.county_id == null) {
+    return <nav>
+      <button data-tour="national-admin-analytics">National analytics</button>
+      <button data-tour="national-admin-county-admins">County Administrators</button>
+      <button data-tour="national-admin-authorities">Department Authorities</button>
+      <button data-tour="national-admin-verifiers">Verifiers</button>
+      <button data-tour="national-admin-invite">Invite official account</button>
+    </nav>;
+  }
   return (
     <div>
       <button data-tour="admin-reports" type="button">Reports</button>
       <button data-tour="admin-users" type="button">Users</button>
-      <button data-tour="admin-categories" type="button">Categories</button>
-      <button data-tour="admin-areas" type="button">Wards</button>
+      <button data-tour="admin-departments" type="button">Departments</button>
       <button data-tour="admin-hotspots" type="button">Refresh hotspots</button>
+      <a href="/admin/community">Communities</a>
     </div>
   );
 }
 
 const renderTour = (role = 'resident', onClose = vi.fn(), overrides = {}, path = '/dashboard') => {
   const refreshUser = vi.fn().mockResolvedValue(null);
+  const { user: userOverrides, ...authOverrides } = overrides;
   useAuth.mockReturnValue({
     user: {
       id: 1,
       role,
+      county_id: role === 'admin' ? 1 : 1,
       onboarding_completed: false,
       product_tour_enabled: true,
       feature_tips_enabled: true,
+      ...userOverrides,
     },
     refreshUser,
-    ...overrides,
+    ...authOverrides,
   });
   return {
     onClose,
@@ -292,12 +305,18 @@ describe('OnboardingTour', () => {
     authorityView.unmount();
 
     const adminView = renderTour('admin', vi.fn(), {}, '/admin');
-    expect(await screen.findByRole('heading', { name: 'Manage reports' })).toBeTruthy();
+    expect(await screen.findByRole('heading', { name: 'County reports and assignments' })).toBeTruthy();
     await user.click(screen.getByRole('button', { name: 'Next' }));
-    expect(await screen.findByRole('heading', { name: 'Manage users' })).toBeTruthy();
+    expect(await screen.findByRole('heading', { name: 'County account management' })).toBeTruthy();
     await user.click(screen.getByRole('button', { name: 'Users' }));
-    expect(await screen.findByRole('heading', { name: 'Manage categories' })).toBeTruthy();
+    expect(await screen.findByRole('heading', { name: 'Manage county departments' })).toBeTruthy();
     adminView.unmount();
+  });
+
+  it('uses the national oversight and invitation tour for national admins', async () => {
+    renderTour('admin', vi.fn(), { user: { county_id: null } }, '/admin');
+    expect(await screen.findByRole('heading', { name: 'National analytics' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Next' })).toBeTruthy();
   });
 
   it('reports preference-save errors and keeps the tour open', async () => {

@@ -24,6 +24,7 @@ import Modal from "../../components/ui/Modal";
 import DepartmentManagementPanel from "./DepartmentManagementPanel";
 import AdminAnalyticsDashboard from "./AdminAnalyticsDashboard";
 import PrioritizedReportsPanel from "./PrioritizedReportsPanel";
+import CountyAccountManagement from "./CountyAccountManagement";
 
 /*
   Theme (taken from the landing page design)
@@ -137,26 +138,14 @@ export default function AdminDashboardPage() {
   const [categories, setCategories] = useState([]);
   const [areas, setAreas] = useState([]);
   const [reports, setReports] = useState([]);
-  const [counties, setCounties] = useState([]);
-  const [selectedCountyId, setSelectedCountyId] = useState("");
   const [loading, setLoading] = useState(true);
 
   // Filters
   const [reportFilterStatus, setReportFilterStatus] = useState("all");
   const [reportSearch, setReportSearch] = useState("");
-  const [userRoleFilter, setUserRoleFilter] = useState("all");
-  const [userSearch, setUserSearch] = useState("");
   const [recomputing, setRecomputing] = useState(false);
 
-  // Modals
-  const [roleModalOpen, setRoleModalOpen] = useState(false);
-  const [selectedUser, setSelectedUser] = useState(null);
-  const [newRole, setNewRole] = useState("resident");
-  const [authorityDepartments, setAuthorityDepartments] = useState([]);
-  const [selectedDepartmentId, setSelectedDepartmentId] = useState("");
-  const [loadingAuthorityDepartments, setLoadingAuthorityDepartments] = useState(false);
-  const [authorityDepartmentError, setAuthorityDepartmentError] = useState("");
-
+  // Modals for county dashboard configuration and report assignment.
   const [categoryModalOpen, setCategoryModalOpen] = useState(false);
   const [newCategoryName, setNewCategoryName] = useState("");
 
@@ -179,18 +168,16 @@ export default function AdminDashboardPage() {
   const loadData = async () => {
     setLoading(true);
     try {
-      const [u, c, a, r, countyRows] = await Promise.all([
-        api.admin.listUsers(),
+      const [u, c, a, r] = await Promise.all([
+        api.admin.listUsers({ role: "authority", page: 1, per_page: 200 }),
         api.reference.getCategories(),
         api.reference.getAreas(),
         nationalAdmin ? Promise.resolve({ items: [] }) : api.reports.list(),
-        api.reference.getCounties(),
       ]);
       setUsers(u || []);
       setCategories(c || []);
       setAreas(a || []);
       setReports(r.items || []);
-      setCounties(countyRows || []);
     } catch (error) {
       toast.error(`Could not load dashboard data: ${error.message}`);
     } finally {
@@ -201,64 +188,6 @@ export default function AdminDashboardPage() {
   useEffect(() => {
     loadData();
   }, [nationalAdmin]);
-
-  const handleOpenRoleModal = (u) => {
-    setSelectedUser(u);
-    setNewRole(u.role);
-    setSelectedCountyId(u.county_id == null ? "" : String(u.county_id));
-    setSelectedDepartmentId(u.department_id == null ? "" : String(u.department_id));
-    setRoleModalOpen(true);
-  };
-
-  useEffect(() => {
-    let active = true;
-    if (newRole !== "authority" || !selectedCountyId) {
-      setAuthorityDepartments([]);
-      setAuthorityDepartmentError("");
-      setLoadingAuthorityDepartments(false);
-      return () => { active = false; };
-    }
-    setLoadingAuthorityDepartments(true);
-    setAuthorityDepartmentError("");
-    api.reference.getDepartments(Number(selectedCountyId))
-      .then((rows) => {
-        if (active) setAuthorityDepartments(rows || []);
-      })
-      .catch((error) => {
-        if (active) setAuthorityDepartmentError(error.message);
-      })
-      .finally(() => {
-        if (active) setLoadingAuthorityDepartments(false);
-      });
-    return () => { active = false; };
-  }, [newRole, selectedCountyId]);
-
-  const handleUpdateRole = async (e) => {
-    e.preventDefault();
-    if (!selectedUser) return;
-    if (newRole !== "resident" && !selectedCountyId) {
-      toast.error("Choose a county for this staff account.");
-      return;
-    }
-    if (newRole === "authority" && !selectedDepartmentId) {
-      toast.error("Choose the authority user's county department before saving.");
-      return;
-    }
-    try {
-      await api.admin.updateUserRole(selectedUser.id, newRole, selectedCountyId ? Number(selectedCountyId) : null);
-      if (newRole === "authority") {
-        await api.admin.updateUserDepartment(
-          selectedUser.id,
-          Number(selectedDepartmentId),
-        );
-      }
-      toast.success(`${selectedUser.name} is now a ${newRole}.`);
-      setRoleModalOpen(false);
-      loadData();
-    } catch (error) {
-      toast.error(`Could not change the role: ${error.message}`);
-    }
-  };
 
   const handleAddCategory = async (e) => {
     e.preventDefault();
@@ -371,16 +300,6 @@ export default function AdminDashboardPage() {
       (r.description &&
         r.description.toLowerCase().includes(reportSearch.toLowerCase()));
     return matchesStatus && matchesSearch;
-  });
-
-  // Filtered users
-  const filteredUsers = users.filter((u) => {
-    const matchesRole = userRoleFilter === "all" || u.role === userRoleFilter;
-    const matchesSearch =
-      !userSearch.trim() ||
-      (u.name && u.name.toLowerCase().includes(userSearch.toLowerCase())) ||
-      (u.email && u.email.toLowerCase().includes(userSearch.toLowerCase()));
-    return matchesRole && matchesSearch;
   });
 
   const eligibleAuthorities = users.filter((candidate) =>
@@ -520,91 +439,6 @@ export default function AdminDashboardPage() {
     },
   ];
 
-  // Columns for users table
-  const userColumns = [
-    {
-      header: "User",
-      accessor: "name",
-      render: (u) => (
-        <div className="flex items-center gap-2.5">
-          <div
-            className={`w-8 h-8 rounded-xl ${GRADIENT} text-white grid place-items-center font-bold text-xs`}
-          >
-            {u.name?.charAt(0)?.toUpperCase() || "?"}
-          </div>
-          <div>
-            <span className="font-bold text-[#4a4a4a] block text-xs">
-              {u.name}
-            </span>
-            <span className="text-[11px] text-[#7a8a90]">{u.email}</span>
-          </div>
-        </div>
-      ),
-    },
-    {
-      header: "Role",
-      accessor: "role",
-      render: (u) => (
-        <span
-          className={`text-[11px] font-bold px-2.5 py-0.5 rounded-full capitalize ${
-            u.role === "admin"
-              ? "bg-[#0B5A9C] text-white"
-              : u.role === "authority"
-                ? "bg-[#38C6DC]/30 text-[#0B5A9C]"
-                : u.role === "verifier"
-                  ? "bg-emerald-100 text-emerald-800"
-                  : "bg-slate-100 text-slate-700"
-          }`}
-        >
-          {u.role}
-        </span>
-      ),
-    },
-    {
-      header: "County",
-      accessor: "county",
-      render: (u) => (
-        <span className="text-xs text-[#5F5F5F]">
-          {u.county?.name || "No county"}
-        </span>
-      ),
-    },
-    {
-      header: "Department",
-      accessor: "department",
-      render: (u) => (
-        <span className="text-xs text-[#5F5F5F]">
-          {u.department?.name || "Not assigned"}
-        </span>
-      ),
-    },
-    {
-      header: "Ward",
-      accessor: "area_id",
-      render: (u) => (
-        <span className="text-xs text-[#5F5F5F]">
-          {u.area_id == null
-            ? "No ward"
-            : areas.find((area) => area.id === u.area_id)?.name ||
-              `Ward ${u.area_id}`}
-        </span>
-      ),
-    },
-    {
-      header: "Actions",
-      accessor: "actions",
-      render: (u) => (
-        <button
-          type="button"
-          onClick={() => handleOpenRoleModal(u)}
-          className="rounded-full bg-[#7FD0E0]/70 hover:bg-[#7FD0E0] px-3.5 py-1.5 text-xs font-semibold text-[#5F5F5F] transition-colors"
-        >
-          Change role
-        </button>
-      ),
-    },
-  ];
-
   const chipClass = (active) =>
     `text-xs font-semibold px-4 py-1.5 rounded-full transition-all capitalize shrink-0 ${
       active
@@ -636,9 +470,9 @@ export default function AdminDashboardPage() {
             {activeTab === "analytics" ? "Analytics & performance" : "Admin dashboard"}
           </h1>
           <p className="text-xs text-[#5F5F5F] mt-2 max-w-xl leading-relaxed">
-            {activeTab === "analytics"
+          {activeTab === "analytics"
               ? "Compare county outcomes and monitor CivicPulse operations with live platform data."
-              : "Review reports, choose who can do what, edit categories and wards, and refresh the hotspot map."}
+              : "Review county reports, manage service configuration, and oversee accounts in your county."}
           </p>
         </div>
 
@@ -661,19 +495,13 @@ export default function AdminDashboardPage() {
       </div>
 
       {/* Summary */}
-      {activeTab !== "analytics" && <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      {activeTab !== "analytics" && <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
         {!nationalAdmin && <StatTile
           title="Reports"
           value={reports.length}
           note="Submitted so far"
           icon={FileText}
         />}
-        <StatTile
-          title="Users"
-          value={users.length}
-          note="All accounts"
-          icon={Users}
-        />
         <StatTile
           title="Categories"
           value={categories.length}
@@ -697,7 +525,7 @@ export default function AdminDashboardPage() {
             icon: FileText,
           },
           ...(!nationalAdmin ? [{ id: "priorities", label: "Priority management", icon: Flame }] : []),
-          { id: "users", label: `Users (${users.length})`, icon: Users },
+          { id: "users", label: "Account management", icon: Users },
           {
             id: "categories",
             label: `Categories (${categories.length})`,
@@ -713,10 +541,10 @@ export default function AdminDashboardPage() {
             type="button"
             onClick={() => setActiveTab(tab.id)}
             data-tour={`admin-${tab.id}`}
-            className={`px-4 py-2.5 rounded-full text-xs font-semibold flex items-center gap-2 transition-all shrink-0 ${
+            className={`cursor-pointer px-4 py-2.5 rounded-full text-xs font-semibold flex items-center gap-2 transition-all shrink-0 ${
               activeTab === tab.id
                 ? `${GRADIENT} text-white shadow-[0_8px_18px_-8px_rgba(11,90,156,0.7)]`
-                : "text-[#5F5F5F] hover:bg-white/70"
+                : "text-[#5F5F5F] hover:bg-white/80 hover:text-[#0B5A9C]"
             }`}
           >
             <tab.icon className="w-4 h-4" />
@@ -777,44 +605,7 @@ export default function AdminDashboardPage() {
 
       {/* Users */}
       {activeTab === "users" && (
-        <div className="space-y-4">
-          {nationalAdmin && <p className="rounded-xl border border-blue-100 bg-blue-50 p-3 text-sm text-blue-900">Assign a resident to a county and promote them to county admin, verifier, or authority. County staff can access reports only in their assigned county.</p>}
-          <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
-            <div className="flex items-center gap-1.5 overflow-x-auto pb-1 sm:pb-0">
-              {["all", "resident", "verifier", "authority", "admin"].map(
-                (r) => (
-                  <button
-                    key={r}
-                    type="button"
-                    onClick={() => setUserRoleFilter(r)}
-                    className={chipClass(userRoleFilter === r)}
-                  >
-                    {r === "all" ? "Everyone" : `${r}s`}
-                  </button>
-                ),
-              )}
-            </div>
-
-            <div className="relative sm:w-64">
-              <Search className="w-4 h-4 text-[#1B8FC0] absolute left-3.5 top-2.5 pointer-events-none" />
-              <input
-                type="text"
-                value={userSearch}
-                onChange={(e) => setUserSearch(e.target.value)}
-                placeholder="Search by name or email"
-                className="w-full pl-10 pr-4 py-2 bg-white border border-[#cfe9f0] rounded-full text-xs focus:outline-none focus:border-[#1B8FC0]"
-              />
-            </div>
-          </div>
-
-          <DataTable
-            columns={userColumns}
-            data={filteredUsers}
-            loading={loading}
-            emptyMessage="No users found"
-            emptySubtext="Clear the search to see everyone"
-          />
-        </div>
+        <CountyAccountManagement user={user} />
       )}
 
       {/* Categories */}
@@ -992,122 +783,6 @@ export default function AdminDashboardPage() {
           </div>
         </div>
       )}
-
-      {/* Change role */}
-      <Modal
-        isOpen={roleModalOpen}
-        onClose={() => setRoleModalOpen(false)}
-        title={`Change role: ${selectedUser?.name}`}
-        subtitle="Choose what this person can do"
-      >
-        <form onSubmit={handleUpdateRole} className="space-y-4">
-          {nationalAdmin && <div>
-            <label htmlFor="staff-county" className="mb-1 block text-xs font-bold text-[#5F5F5F]">Assigned county</label>
-            <select id="staff-county" value={selectedCountyId} onChange={(event) => { setSelectedCountyId(event.target.value); setSelectedDepartmentId(""); }} className={INPUT}>
-              <option value="">{newRole === "resident" ? "No county" : "Select a county"}</option>
-              {counties.map((county) => <option key={county.id} value={county.id}>{county.name}</option>)}
-            </select>
-          </div>}
-          <div>
-            <label className="block text-xs font-bold text-[#5F5F5F] mb-2">
-              Role
-            </label>
-            <div className="space-y-2">
-              {[
-                {
-                  r: "resident",
-                  label: "Resident",
-                  desc: "Can send reports, check their status, and follow issues",
-                },
-                {
-                  r: "verifier",
-                  label: "Verifier",
-                  desc: "Can review new reports, confirm them, and merge duplicates",
-                },
-                {
-                  r: "authority",
-                  label: "Authority",
-                  desc: "Can take on work, send crews, and mark reports resolved",
-                },
-                {
-                  r: "admin",
-                  label: "Admin",
-                  desc: "Can manage users and operations in their assigned county",
-                },
-              ].map((item) => (
-                <label
-                  key={item.r}
-                  className={`p-3 rounded-2xl border flex items-center gap-3 cursor-pointer transition-colors ${
-                    newRole === item.r
-                      ? "bg-[#E6F5F8] border-[#1B8FC0]"
-                      : "bg-white border-[#cfe9f0]"
-                  }`}
-                >
-                  <input
-                    type="radio"
-                    name="role"
-                    value={item.r}
-                    checked={newRole === item.r}
-                    onChange={(e) => setNewRole(e.target.value)}
-                    className="accent-[#1B8FC0]"
-                  />
-                  <div>
-                    <span className="font-bold text-xs text-[#4a4a4a] block">
-                      {item.label}
-                    </span>
-                    <span className="text-[11px] text-[#5F5F5F]">
-                      {item.desc}
-                    </span>
-                  </div>
-                </label>
-              ))}
-            </div>
-          </div>
-
-          {newRole === "authority" && (
-            <div>
-              <label htmlFor="authority-department" className="mb-1 block text-xs font-bold text-[#5F5F5F]">
-                Assigned department
-              </label>
-              {selectedCountyId ? (
-                <>
-                <select
-                  id="authority-department"
-                  value={selectedDepartmentId}
-                  onChange={(event) => setSelectedDepartmentId(event.target.value)}
-                  disabled={loadingAuthorityDepartments}
-                  required
-                  className={INPUT}
-                >
-                  <option value="">
-                    {loadingAuthorityDepartments ? "Loading departments..." : "Select a department"}
-                  </option>
-                  {authorityDepartments.map((department) => (
-                    <option key={department.id} value={department.id}>{department.name}</option>
-                  ))}
-                </select>
-                {authorityDepartmentError && (
-                  <p role="alert" className="mt-1 text-xs text-rose-700">
-                    Could not load departments: {authorityDepartmentError}
-                  </p>
-                )}
-                </>
-              ) : (
-                <p className="rounded-xl bg-amber-50 p-3 text-xs text-amber-800">
-                  Choose a county before assigning this user as an authority.
-                </p>
-              )}
-            </div>
-          )}
-
-          <div className="flex items-center justify-end gap-2 pt-3 border-t border-[#cfe9f0]">
-            <WhiteButton onClick={() => setRoleModalOpen(false)}>
-              Cancel
-            </WhiteButton>
-            <GradientButton type="submit">Save role</GradientButton>
-          </div>
-        </form>
-      </Modal>
 
       {/* Add category */}
       <Modal

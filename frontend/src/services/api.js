@@ -105,6 +105,9 @@ export const api = {
       }
       return response;
     },
+    activateInvitation(data) {
+      return request('/auth/activate-invitation', { method: 'POST', public: true, body: JSON.stringify(data) });
+    },
 
     getCurrentUser() {
       return request('/auth/me');
@@ -283,6 +286,102 @@ export const api = {
     },
   },
 
+  community: {
+    listCommunities() { return request('/community/communities'); },
+    getCommunity(id) { return request(`/community/communities/${id}`); },
+    joinCommunity(id) { return request(`/community/communities/${id}/membership`, { method: 'POST' }); },
+    leaveCommunity(id) { return request(`/community/communities/${id}/membership`, { method: 'DELETE' }); },
+    listPublicFeedback(params = {}) { return request(`/community/public-feedback${queryString(params)}`); },
+    getPublicFeedback(id) { return request(`/community/public-feedback/${id}`); },
+    followPublicFeedback(id) { return request(`/community/public-feedback/${id}/follow`, { method: 'POST' }); },
+    unfollowPublicFeedback(id) { return request(`/community/public-feedback/${id}/follow`, { method: 'DELETE' }); },
+    createPublicFeedback(data) { return request('/community/public-feedback', { method: 'POST', body: JSON.stringify(data) }); },
+    listFeedbackComments(id) { return request(`/community/public-feedback/${id}/comments`); },
+    createFeedbackComment(id, data) { return request(`/community/public-feedback/${id}/comments`, { method: 'POST', body: JSON.stringify(data) }); },
+    respondPublicFeedback(id, data) { return request(`/community/public-feedback/${id}/responses`, { method: 'POST', body: JSON.stringify(data) }); },
+    listPrivateFeedback() { return request('/community/private-feedback'); },
+    getPrivateFeedback(id) { return request(`/community/private-feedback/${id}`); },
+    createPrivateFeedback(data) { return request('/community/private-feedback', { method: 'POST', body: JSON.stringify(data) }); },
+    addPrivateClarification(id, data) { return request(`/community/private-feedback/${id}/clarification`, { method: 'POST', body: JSON.stringify(data) }); },
+    respondPrivateFeedback(id, data) { return request(`/community/private-feedback/${id}/responses`, { method: 'POST', body: JSON.stringify(data) }); },
+    updateFeedbackStatus(channel, id, data) { return request(`/community/${channel}-feedback/${id}/status`, { method: 'PATCH', body: JSON.stringify(data) }); },
+    assignVerifier(channel, id, data) { return request(`/community/${channel}-feedback/${id}/verification`, { method: 'POST', body: JSON.stringify(data) }); },
+    listVerifiers(params = {}) { return request(`/community/verifiers${queryString(params)}`); },
+    getVerificationResults(channel, id) { return request(`/community/${channel}-feedback/${id}/verification-results`); },
+    listVerifiers(params = {}) { return request(`/community/verifiers${queryString(params)}`); },
+    getVerificationResults(channel, id) { return request(`/community/${channel}-feedback/${id}/verification-results`); },
+    listVerifications() { return request('/community/verifications'); },
+    completeVerification(id, data) { return request(`/community/verifications/${id}`, { method: 'POST', body: JSON.stringify(data) }); },
+    listAnnouncements(id) { return request(`/community/communities/${id}/announcements`); },
+    createAnnouncement(id, data) { return request(`/community/communities/${id}/announcements`, { method: 'POST', body: JSON.stringify(data) }); },
+    updateAnnouncement(id, data) { return request(`/community/announcements/${id}`, { method: 'PATCH', body: JSON.stringify(data) }); },
+    provisionCommunities(data = {}) { return request('/community/admin/provision', { method: 'POST', body: JSON.stringify(data) }); },
+    listCommunityAudit() { return request('/community/admin/audit'); },
+    listModerationAudit() { return request('/community/admin/moderation'); },
+    moderatePublicFeedback(id, data) { return request(`/community/admin/public-feedback/${id}/moderation`, { method: 'POST', body: JSON.stringify(data) }); },
+    moderateFeedbackComment(id, data) { return request(`/community/admin/comments/${id}/moderation`, { method: 'POST', body: JSON.stringify(data) }); },
+    listCommunityMemberships(id) { return request(`/community/admin/communities/${id}/memberships`); },
+    addCommunityMembership(id, data) { return request(`/community/admin/communities/${id}/memberships`, { method: 'POST', body: JSON.stringify(data) }); },
+    removeCommunityMembership(id, userId) { return request(`/community/admin/communities/${id}/memberships/${userId}`, { method: 'DELETE' }); },
+    inviteAccount(data) { return request('/users/invitations', { method: 'POST', body: JSON.stringify(data) }); },
+    listGroups(params = {}) {
+      return request(`/community/groups${queryString(params)}`);
+    },
+
+    getGroup(groupId) {
+      return request(`/community/groups/${groupId}`);
+    },
+
+    createGroup(data) {
+      return request('/community/groups', {
+        method: 'POST',
+        body: JSON.stringify(data),
+      });
+    },
+
+    joinGroup(groupId) {
+      return request(`/community/groups/${groupId}/join`, { method: 'POST' });
+    },
+
+    leaveGroup(groupId) {
+      return request(`/community/groups/${groupId}/membership`, { method: 'DELETE' });
+    },
+
+    listGroupPublications(groupId, params = {}) {
+      return request(`/community/groups/${groupId}/publications${queryString(params)}`);
+    },
+
+    createGroupPublication(groupId, data) {
+      return request(`/community/groups/${groupId}/publications`, {
+        method: 'POST',
+        body: JSON.stringify(data),
+      });
+    },
+
+    getPublication(publicationId) {
+      return request(`/community/publications/${publicationId}`);
+    },
+
+    deletePublication(publicationId) {
+      return request(`/community/publications/${publicationId}`, { method: 'DELETE' });
+    },
+
+    listComments(publicationId, params = {}) {
+      return request(`/community/publications/${publicationId}/comments${queryString(params)}`);
+    },
+
+    createComment(publicationId, data) {
+      return request(`/community/publications/${publicationId}/comments`, {
+        method: 'POST',
+        body: JSON.stringify(data),
+      });
+    },
+
+    deleteComment(commentId) {
+      return request(`/community/comments/${commentId}`, { method: 'DELETE' });
+    },
+  },
+
   notifications: {
     list(params = {}) {
       return request(`/notifications${queryString(params)}`);
@@ -351,6 +450,7 @@ export const api = {
   },
 
   admin: {
+    deactivateAccount(id) { return request(`/users/${id}/account`, { method: 'DELETE' }); },
     createStaffUser(data) {
       return request('/users/staff', {
         method: 'POST',

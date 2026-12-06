@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { Mail, Lock, Eye, EyeOff, ArrowRight, ShieldCheck, Home } from "lucide-react";
+import { Mail, Lock, Eye, EyeOff, ArrowRight, ShieldCheck, Home, ShieldAlert } from "lucide-react";
 import { useAuth } from "../../context/AuthContext";
 import { useToast } from "../../context/ToastContext";
 
@@ -24,6 +24,8 @@ export default function LoginPage() {
   const [showPassword, setShowPassword] = useState(false);
   const [rememberMe, setRememberMe] = useState(true);
   const [loading, setLoading] = useState(false);
+  const [accountRevoked, setAccountRevoked] = useState(false);
+  const [reviewRequested, setReviewRequested] = useState(false);
 
   const { login } = useAuth();
   const toast = useToast();
@@ -60,6 +62,10 @@ export default function LoginPage() {
       toast.success(`Welcome back, ${loggedUser?.name || "User"}!`);
       navigate(loggedUser?.must_change_password ? "/change-password" : routeForRole(loggedUser?.role));
     } catch (err) {
+      if (err.code === "account_revoked") {
+        setAccountRevoked(true);
+        return;
+      }
       toast.error(
         err.message ||
           "Could not sign in. Please check your email and password.",
@@ -68,6 +74,30 @@ export default function LoginPage() {
       setLoading(false);
     }
   };
+
+  if (accountRevoked) {
+    const supportEmail = import.meta.env.VITE_ACCOUNT_REVIEW_EMAIL;
+    const reviewHref = supportEmail
+      ? `mailto:${encodeURIComponent(supportEmail)}?subject=${encodeURIComponent("CivicPulse account access review")}&body=${encodeURIComponent(`Please review the revocation of my CivicPulse account (${email}).\n\nI would like to understand why my account was revoked and request a review.`)}`
+      : null;
+    return (
+      <main className="min-h-screen bg-[#E6F5F8] px-4 py-10 flex items-center justify-center" style={{ fontFamily: "'Montserrat', ui-sans-serif, system-ui, sans-serif" }}>
+        <section className="w-full max-w-xl rounded-3xl border border-[#cfe9f0] bg-white p-8 text-center shadow-[0_30px_60px_-25px_rgba(11,90,156,0.35)] sm:p-12" aria-labelledby="account-revoked-title">
+          <div className="mx-auto mb-5 grid h-16 w-16 place-items-center rounded-full bg-amber-50 text-amber-700"><ShieldAlert className="h-8 w-8" aria-hidden="true" /></div>
+          <p className="text-xs font-bold uppercase tracking-[0.16em] text-[#1B8FC0]">Account access</p>
+          <h1 id="account-revoked-title" className="mt-2 text-2xl font-extrabold text-[#0B5A9C] sm:text-3xl">This account has been revoked</h1>
+          <p className="mx-auto mt-4 max-w-md text-sm leading-6 text-[#5F5F5F]">You can’t sign in with this account right now. If you believe this is a mistake, request a review from the CivicPulse team.</p>
+          {reviewRequested ? (
+            <div className="mt-7 rounded-2xl border border-[#cfe9f0] bg-[#E6F5F8] p-4 text-left" role="status">
+              <h2 className="text-sm font-bold text-[#0B5A9C]">Request an account review</h2>
+              {reviewHref ? <><p className="mt-2 text-xs leading-5 text-[#5F5F5F]">Your email app will open with a review request addressed to CivicPulse support. Review and send it to submit your request.</p><a className="mt-4 inline-flex w-full items-center justify-center rounded-full bg-[#0B5A9C] px-5 py-3 text-sm font-bold text-white transition hover:bg-[#1B8FC0]" href={reviewHref}>Open review request</a></> : <p className="mt-2 text-xs leading-5 text-[#5F5F5F]">Account review contact is not configured here. Please contact the administrator who issued your account.</p>}
+            </div>
+          ) : <button type="button" onClick={() => setReviewRequested(true)} className="mt-7 inline-flex min-h-11 items-center justify-center gap-2 rounded-full bg-[#0B5A9C] px-6 py-3 text-sm font-bold text-white transition hover:bg-[#1B8FC0] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0B5A9C]">Request a review</button>}
+          <button type="button" onClick={() => { setAccountRevoked(false); setReviewRequested(false); setPassword(""); }} className="mx-auto mt-4 block rounded-lg px-4 py-2 text-sm font-semibold text-[#1B8FC0] transition hover:bg-[#E6F5F8] hover:text-[#0B5A9C]">Return to sign in</button>
+        </section>
+      </main>
+    );
+  }
 
   return (
     <div

@@ -1,19 +1,23 @@
 import uuid
 
-from werkzeug.security import check_password_hash
+from werkzeug.security import check_password_hash, generate_password_hash
 
 from app import jobs
 from app.extensions import db
-from app.models import County, User
+from app.models import CommunityInvitation, County, Department, User
 
 
 def register(client):
-    response = client.post('/api/v1/auth/register', json={
-        'name': 'Ada',
-        'email': f'{uuid.uuid4().hex[:10]}@test.civicpulse',
-        'password': 'password123',
-    })
-    assert response.status_code == 201
+    """Create a resident directly for preference tests; public signup is closed."""
+    with client.application.app_context():
+        county = County.query.order_by(County.id).first()
+        email = f'{uuid.uuid4().hex[:10]}@test.civicpulse'
+        user = User(name='Ada', email=email, role='resident', county_id=county.id,
+                    password_hash=generate_password_hash('password123'))
+        db.session.add(user)
+        db.session.commit()
+    response = client.post('/api/v1/auth/login', json={'email': email, 'password': 'password123'})
+    assert response.status_code == 200
     return response.json
 
 
@@ -122,7 +126,8 @@ def test_preferences_are_scoped_to_the_authenticated_user(client):
     ] is True
 
 
-def test_user_list_does_not_expose_onboarding_preferences(client, token_for):
+def test_user_list_does_not_expose_onboarding_preferences(client, token_for, make_user):
+    make_user('authority', county_id=1)
     auth = {'Authorization': f'Bearer {token_for("admin")}'}
     response = client.get('/api/v1/users', headers=auth)
     assert response.status_code == 200
@@ -155,53 +160,66 @@ def test_preference_update_requires_at_least_one_setting(client):
     assert response.status_code == 422
 
 
-def _create_staff(client, token_for, monkeypatch, enqueue=None):
+def _create_staff(client, token_for, monkeypatch, sender=None, role='verifier'):
     captured = {}
-    monkeypatch.setattr(
-        'app.api.users.enqueue_background',
-        enqueue or (lambda fn, *args: captured.update(fn=fn, args=args)),
-    )
+    monkeypatch.setattr('app.api.users._require_rate', lambda *args: None)
+    monkeypatch.setattr('app.api.users.send_account_invitation', sender or (lambda email, name, url: captured.update(url=url)))
     with client.application.app_context():
         county_id = County.query.order_by(County.id).first().id
+        department_id = Department.query.filter_by(county_id=county_id).first().id
     response = client.post('/api/v1/users/staff', headers={
         'Authorization': f'Bearer {token_for("admin")}',
     }, json={
-        'name': 'New Verifier', 'email': f'{uuid.uuid4().hex}@test.civicpulse',
-        'role': 'verifier', 'county_id': county_id,
+        'name': 'New Official', 'email': f'{uuid.uuid4().hex}@test.civicpulse',
+        'role': role, 'county_id': county_id,
+        **({'department_id': department_id} if role == 'authority' else {}),
     })
     return response, captured
 
 
-def test_staff_creation_is_pending_then_background_delivery_marks_sent(client, token_for, app, monkeypatch):
+def test_staff_creation_uses_hashed_activation_invitation(client, token_for, app, monkeypatch):
     response, captured = _create_staff(client, token_for, monkeypatch)
-    assert response.status_code == 201
-    assert response.json['temporary_password_email_status'] == 'pending'
-    user_id, password = captured['args']
-    delivered = []
-    monkeypatch.setattr(jobs, 'send_temporary_password', lambda *args: delivered.append(args))
+    assert response.status_code == 202
+    assert response.json['status'] == 'sent'
+    token = captured['url'].split('#token=', 1)[1]
     with app.app_context():
-        assert captured['fn'](user_id, password) == {'status': 'sent'}
-        user = db.session.get(User, user_id)
-        assert user.temporary_password_email_status == 'sent'
-        assert check_password_hash(user.password_hash, password)
-    assert delivered and delivered[0][-1] == password
+        invitation = db.session.get(CommunityInvitation, response.json['id'])
+        assert invitation.token_hash == __import__('hashlib').sha256(token.encode()).hexdigest()
+        assert User.query.filter_by(email=invitation.email).count() == 0
+    activated = client.post('/api/v1/auth/activate-invitation', json={
+        'token': token, 'password': 'secure-test-password-23',
+    })
+    assert activated.status_code == 201
+    assert activated.json['user']['role'] == 'verifier'
+    with app.app_context():
+        invitation = db.session.get(CommunityInvitation, response.json['id'])
+        assert invitation.used_at is not None
+        assert User.query.filter_by(email=invitation.email).one().must_change_password is False
 
 
-def test_redis_enqueue_failure_is_reported_as_failed(client, token_for, app, monkeypatch):
-    def unavailable(*args):
-        raise ConnectionError('redis credential detail')
+def test_staff_invitation_delivery_failure_does_not_create_account(client, token_for, app, monkeypatch):
+    def unavailable(*args): raise ConnectionError('smtp credential detail')
+    response, _ = _create_staff(client, token_for, monkeypatch, sender=unavailable)
+    assert response.status_code == 503
+    assert 'smtp credential detail' not in response.get_data(as_text=True)
+    with app.app_context():
+        assert User.query.filter_by(role='verifier', name='New Official').count() == 0
 
-    response, _ = _create_staff(client, token_for, monkeypatch, enqueue=unavailable)
-    assert response.status_code == 201
-    assert response.json['temporary_password_email_status'] == 'failed'
-    assert 'redis credential detail' not in response.get_data(as_text=True)
+
+def _legacy_staff(app, county_id, status='pending', password='old-password'):
+    with app.app_context():
+        user = User(name='Legacy Staff', email=f'{uuid.uuid4().hex}@test.civicpulse', role='verifier',
+                    county_id=county_id, password_hash=generate_password_hash(password),
+                    must_change_password=True, temporary_password_email_status=status)
+        db.session.add(user); db.session.commit()
+        return user.id
 
 
-def test_final_rq_failure_callback_marks_email_failed(client, token_for, app, monkeypatch):
-    response, captured = _create_staff(client, token_for, monkeypatch)
-    user_id = captured['args'][0]
+def test_final_rq_failure_callback_marks_legacy_onboarding_failed(app):
+    with app.app_context(): county_id = County.query.first().id
+    user_id = _legacy_staff(app, county_id)
     class Job:
-        args = (user_id, captured['args'][1])
+        args = (user_id, 'generated-password')
     with app.app_context():
         jobs.mark_staff_temporary_password_failed(Job(), None, RuntimeError, RuntimeError(), None)
         assert db.session.get(User, user_id).temporary_password_email_status == 'failed'
@@ -210,8 +228,9 @@ def test_final_rq_failure_callback_marks_email_failed(client, token_for, app, mo
 def test_failed_background_attempt_stays_pending_until_retries_are_exhausted(
     client, token_for, app, monkeypatch,
 ):
-    _, captured = _create_staff(client, token_for, monkeypatch)
-    user_id, password = captured['args']
+    with app.app_context(): county_id = County.query.first().id
+    password = 'legacy-temp-password'
+    user_id = _legacy_staff(app, county_id, password=password)
     monkeypatch.setattr(jobs, 'send_temporary_password', lambda *args: (_ for _ in ()).throw(
         RuntimeError('sensitive SMTP detail')
     ))
@@ -230,12 +249,9 @@ def test_failed_background_attempt_stays_pending_until_retries_are_exhausted(
 
 
 def test_retry_rotates_password_and_revoked_user_cannot_receive_email(client, token_for, app, monkeypatch):
-    created, captured = _create_staff(client, token_for, monkeypatch)
-    user_id, old_password = captured['args']
-    with app.app_context():
-        user = db.session.get(User, user_id)
-        user.temporary_password_email_status = 'failed'
-        db.session.commit()
+    with app.app_context(): county_id = County.query.first().id
+    user_id = _legacy_staff(app, county_id, status='failed')
+    old_password = 'old-password'
     retried, retry_job = _create_retry(client, token_for, monkeypatch, user_id)
     assert retried.status_code == 202
     assert retried.json['temporary_password_email_status'] == 'pending'
