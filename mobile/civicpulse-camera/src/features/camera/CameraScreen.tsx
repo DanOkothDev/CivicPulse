@@ -4,6 +4,7 @@ import {
   AppState,
   Image,
   Linking,
+  type AppStateStatus,
   Pressable,
   SafeAreaView,
   StyleSheet,
@@ -11,25 +12,46 @@ import {
   View,
 } from 'react-native';
 import { CameraView, useCameraPermissions, type CameraType } from 'expo-camera';
+import * as Crypto from 'expo-crypto';
+import * as Location from 'expo-location';
 import { colors } from '../../theme/colors';
+import type { CaptureMetadata } from './types';
+
+type LocationSnapshot = Pick<CaptureMetadata, 'latitude' | 'longitude' | 'accuracy' | 'locationStatus'>;
 
 type CameraScreenProps = {
   onClose: () => void;
-  onConfirm: () => void;
+  onConfirm: (capture: CaptureMetadata) => void;
 };
 
 export default function CameraScreen({ onClose, onConfirm }: CameraScreenProps) {
   const [permission, requestPermission, getPermission] = useCameraPermissions();
   const [refreshedPermission, setRefreshedPermission] = useState<typeof permission>(null);
   const [permissionRequested, setPermissionRequested] = useState(false);
-  const [photoUri, setPhotoUri] = useState<string | null>(null);
+  const [capture, setCapture] = useState<CaptureMetadata | null>(null);
   const [facing, setFacing] = useState<CameraType>('back');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [permissionActionError, setPermissionActionError] = useState('');
   const [permissionBusy, setPermissionBusy] = useState(false);
+  const [locationStatus, setLocationStatus] = useState<'getting' | 'available' | 'unavailable'>('getting');
+  const [locationCanAskAgain, setLocationCanAskAgain] = useState<boolean | null>(null);
+  const [locationError, setLocationError] = useState('');
+  const locationStatusRef = useRef<'getting' | 'available' | 'unavailable'>('getting');
+  const locationSnapshotRef = useRef<LocationSnapshot>({
+    latitude: null, longitude: null, accuracy: null, locationStatus: 'unavailable',
+  });
   const cameraRef = useRef<CameraView>(null);
   const currentPermission = refreshedPermission ?? permission;
+
+  function updateLocationStatus(status: 'getting' | 'available' | 'unavailable') {
+    locationStatusRef.current = status;
+    setLocationStatus(status);
+  }
+
+  function updateLocationSnapshot(snapshot: LocationSnapshot) {
+    locationSnapshotRef.current = snapshot;
+  }
 
   useEffect(() => {
     let active = true;
@@ -65,6 +87,89 @@ export default function CameraScreen({ onClose, onConfirm }: CameraScreenProps) 
     };
   }, [getPermission]);
 
+  async function acquireCurrentLocation() {
+    updateLocationStatus('getting');
+    setLocationError('');
+    try {
+      const position = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High });
+      const snapshot: LocationSnapshot = {
+        latitude: position.coords.latitude,
+        longitude: position.coords.longitude,
+        accuracy: position.coords.accuracy,
+        locationStatus: 'available',
+      };
+      updateLocationSnapshot(snapshot);
+      updateLocationStatus('available');
+    } catch {
+      updateLocationSnapshot({ latitude: null, longitude: null, accuracy: null, locationStatus: 'unavailable' });
+      updateLocationStatus('unavailable');
+      setLocationError('Location is unavailable. You can still take a photo.');
+    }
+  }
+
+  async function acquireLocationOnEntry() {
+    try {
+      let result = await Location.getForegroundPermissionsAsync();
+      setLocationCanAskAgain(result.canAskAgain);
+      if (!result.granted && result.status === 'undetermined') {
+        result = await Location.requestForegroundPermissionsAsync();
+        setLocationCanAskAgain(result.canAskAgain);
+      }
+      if (result.granted) {
+        await acquireCurrentLocation();
+      } else {
+        updateLocationSnapshot({ latitude: null, longitude: null, accuracy: null, locationStatus: 'unavailable' });
+        updateLocationStatus('unavailable');
+      }
+    } catch {
+      updateLocationSnapshot({ latitude: null, longitude: null, accuracy: null, locationStatus: 'unavailable' });
+      updateLocationStatus('unavailable');
+      setLocationError('Location is unavailable. You can still take a photo.');
+    }
+  }
+
+  async function retryLocationPermission() {
+    setLocationError('');
+    try {
+      const result = await Location.requestForegroundPermissionsAsync();
+      setLocationCanAskAgain(result.canAskAgain);
+      if (result.granted) {
+        await acquireCurrentLocation();
+      } else {
+        updateLocationSnapshot({ latitude: null, longitude: null, accuracy: null, locationStatus: 'unavailable' });
+        updateLocationStatus('unavailable');
+      }
+    } catch {
+      setLocationError('Could not request location permission. You can still take a photo.');
+    }
+  }
+
+  useEffect(() => {
+    void acquireLocationOnEntry();
+    const subscription = AppState.addEventListener('change', (state: AppStateStatus) => {
+      if (state === 'active') {
+        void Location.getForegroundPermissionsAsync().then((result) => {
+          setLocationCanAskAgain(result.canAskAgain);
+          if (result.granted && locationStatusRef.current === 'unavailable') void acquireCurrentLocation();
+          if (!result.granted) {
+            updateLocationStatus('unavailable');
+            updateLocationSnapshot({ latitude: null, longitude: null, accuracy: null, locationStatus: 'unavailable' });
+          }
+        }).catch(() => setLocationError('Could not refresh location permission. You can still take a photo.'));
+      }
+    });
+    return () => subscription.remove();
+  }, []);
+
+  async function openLocationSettings() {
+    setLocationError('');
+    try {
+      await Linking.openSettings();
+    } catch {
+      setLocationError('Could not open device settings. Please open Settings manually.');
+    }
+  }
+
   async function retryPermission() {
     setPermissionBusy(true);
     setPermissionActionError('');
@@ -93,8 +198,16 @@ export default function CameraScreen({ onClose, onConfirm }: CameraScreenProps) 
     setBusy(true);
     setError('');
     try {
+      const capturedAt = new Date().toISOString();
       const photo = await cameraRef.current.takePictureAsync({ quality: 0.85 });
-      if (photo?.uri) setPhotoUri(photo.uri);
+      if (photo?.uri) {
+        setCapture({
+          captureId: Crypto.randomUUID(),
+          capturedAt,
+          ...locationSnapshotRef.current,
+          photoUri: photo.uri,
+        });
+      }
       else setError('The camera did not return a photo. Please try again.');
     } catch {
       setError('We could not take that photo. Please try again.');
@@ -126,19 +239,19 @@ export default function CameraScreen({ onClose, onConfirm }: CameraScreenProps) 
 
   return (
     <SafeAreaView style={styles.safeArea}>
-      {photoUri ? (
+      {capture ? (
         <View style={styles.previewContainer}>
-          <Image source={{ uri: photoUri }} style={styles.previewImage} resizeMode="contain" />
+          <Image source={{ uri: capture.photoUri }} style={styles.previewImage} resizeMode="contain" />
           <View style={styles.previewHeader}>
             <Pressable onPress={onClose} accessibilityRole="button" style={styles.headerButton}><Text style={styles.headerButtonText}>Close</Text></Pressable>
             <Text style={styles.previewTitle}>Review photo</Text>
             <View style={styles.headerSpacer} />
           </View>
           <View style={styles.previewActions}>
-            <Pressable onPress={() => { setPhotoUri(null); setError(''); }} style={styles.secondaryButton} accessibilityRole="button">
+            <Pressable onPress={() => { setCapture(null); setError(''); }} style={styles.secondaryButton} accessibilityRole="button">
               <Text style={styles.secondaryButtonText}>Retake</Text>
             </Pressable>
-            <Pressable onPress={onConfirm} style={styles.primaryButton} accessibilityRole="button">
+            <Pressable onPress={() => onConfirm(capture)} style={styles.primaryButton} accessibilityRole="button">
               <Text style={styles.primaryButtonText}>Confirm photo</Text>
             </Pressable>
           </View>
@@ -157,6 +270,16 @@ export default function CameraScreen({ onClose, onConfirm }: CameraScreenProps) 
             </Pressable>
           </View>
           {!!error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
+          <View style={styles.locationStatus}>
+            <Text style={styles.locationStatusText}>{locationStatus === 'getting' ? 'Getting location' : locationStatus === 'available' ? 'Location available' : 'Location unavailable'}</Text>
+            {locationStatus === 'unavailable' && locationCanAskAgain === false && (
+              <Pressable onPress={openLocationSettings} accessibilityRole="button"><Text style={styles.locationSettings}>Open Settings</Text></Pressable>
+            )}
+            {locationStatus === 'unavailable' && locationCanAskAgain === true && (
+              <Pressable onPress={retryLocationPermission} accessibilityRole="button"><Text style={styles.locationSettings}>Try Again</Text></Pressable>
+            )}
+            {!!locationError && <Text accessibilityRole="alert" style={styles.locationError}>{locationError}</Text>}
+          </View>
           <View style={styles.cameraFooter}>
             <Text style={styles.offlineLabel}>Camera works offline</Text>
             <Pressable
@@ -241,4 +364,8 @@ const styles = StyleSheet.create({
   permissionActionPressed: { backgroundColor: colors.primaryDark },
   permissionActionText: { color: '#FFFFFF', fontSize: 16, fontWeight: '800' },
   settingsError: { position: 'absolute', bottom: 92, left: 22, right: 22, color: '#8A2534', backgroundColor: '#FCEAEC', padding: 11, borderRadius: 10, textAlign: 'center', fontSize: 13 },
+  locationStatus: { position: 'absolute', top: 66, alignSelf: 'center', alignItems: 'center', gap: 6, paddingHorizontal: 13, paddingVertical: 8, borderRadius: 16, backgroundColor: '#102638CC' },
+  locationStatusText: { color: '#FFFFFF', fontSize: 12, fontWeight: '700' },
+  locationSettings: { color: '#BFE5FF', fontSize: 12, fontWeight: '800' },
+  locationError: { maxWidth: 280, color: '#FFFFFF', fontSize: 11, textAlign: 'center' },
 });

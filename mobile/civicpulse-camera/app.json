@@ -13,6 +13,12 @@
           "microphonePermission": false,
           "recordAudioAndroid": false
         }
+      ],
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "Allow CivicPulse Camera to attach your location to issue photographs."
+        }
       ]
     ],
     "android": {
