@@ -1,15 +1,14 @@
-import { useState } from 'react';
-import { Alert, Pressable, SafeAreaView, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Pressable, SafeAreaView, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { colors } from '../../theme/colors';
 
-export default function HomeScreen() {
-  const [showNotice, setShowNotice] = useState(false);
+type HomeScreenProps = {
+  onCapture: () => void;
+  notice: string;
+  onDismissNotice: () => void;
+};
 
-  function handleCapturePress() {
-    setShowNotice(true);
-    Alert.alert('Coming soon', 'Issue capture will be available in a future update.');
-  }
+export default function HomeScreen({ onCapture, notice, onDismissNotice }: HomeScreenProps) {
 
   return (
     <SafeAreaView style={styles.safeArea}>
@@ -32,7 +31,7 @@ export default function HomeScreen() {
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="Capture issue"
-          onPress={handleCapturePress}
+          onPress={onCapture}
           style={({ pressed }) => [styles.captureButton, pressed && styles.captureButtonPressed]}
         >
           <Text style={styles.captureIcon}>＋</Text>
@@ -42,7 +41,11 @@ export default function HomeScreen() {
           </View>
           <Text style={styles.arrow}>›</Text>
         </Pressable>
-        {showNotice && <Text accessibilityLiveRegion="polite" style={styles.notice}>Issue capture is coming soon.</Text>}
+        {notice ? (
+          <Pressable onPress={onDismissNotice} accessibilityRole="button" accessibilityLabel="Dismiss message">
+            <Text accessibilityLiveRegion="polite" style={styles.notice}>{notice}</Text>
+          </Pressable>
+        ) : null}
 
         <View style={styles.sectionHeading}>
           <Text style={styles.sectionTitle}>Your captures</Text>
