@@ -83,6 +83,8 @@ def _load_user(allow_password_change=False):
     user = db.session.get(User, int(get_jwt_identity()))
     if user is None or not user.is_active:
         raise ApiError('unauthorized', 'This account no longer exists', 401)
+    if user.role == 'resident' and not user.email_verified:
+        raise ApiError('email_not_verified', 'Verify your email address before accessing CivicPulse.', 403)
     if get_jwt().get('token_version') != user.token_version:
         raise ApiError('unauthorized', 'Please sign in again', 401)
     if user.must_change_password and user.temporary_password_email_status != 'sent':
