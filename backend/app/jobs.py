@@ -1,11 +1,12 @@
 """Background jobs. The worker runs these; each one is safe to run twice."""
 import importlib
+import hashlib
 import logging
 import os
 import sys
 import time
 from contextlib import contextmanager, nullcontext
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import tempfile
 
@@ -19,8 +20,8 @@ from werkzeug.security import check_password_hash
 from .duplicate_service import OPEN_STATUSES, save_suggestions
 from .extensions import db
 from .hotspot_service import recompute_hotspots
-from .models import Category, Report, User
-from .email_service import send_temporary_password
+from .models import Category, Report, User, EmailVerificationToken
+from .email_service import send_temporary_password, send_email_verification
 from .storage import download_photo
 
 logger = logging.getLogger(__name__)
@@ -230,6 +231,21 @@ def send_staff_temporary_password(user_id, temporary_password):
             raise
         user.temporary_password_email_status = 'sent'
         db.session.commit()
+        return {'status': 'sent'}
+
+
+def send_resident_verification_email(user_id, raw_token):
+    """Deliver resident verification; obsolete rotated tokens are never emailed."""
+    with app_context():
+        digest = hashlib.sha256(raw_token.encode()).hexdigest()
+        token = EmailVerificationToken.query.filter_by(token_hash=digest).first()
+        user = db.session.get(User, user_id)
+        if (token is None or token.user_id != user_id or token.used_at is not None
+                or token.expires_at <= datetime.now(timezone.utc)
+                or user is None or not user.is_active or user.email_verified):
+            return {'skipped': 'verification no longer active'}
+        url = f"{current_app.config['FRONTEND_BASE_URL'].rstrip('/')}/verify-email#token={raw_token}"
+        send_email_verification(user.email, user.name, url)
         return {'status': 'sent'}
 
 
