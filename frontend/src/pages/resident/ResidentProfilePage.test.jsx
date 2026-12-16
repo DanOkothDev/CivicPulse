@@ -1,7 +1,7 @@
 import React from 'react';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, useLocation } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
@@ -12,7 +12,7 @@ vi.mock('../../context/AuthContext', () => ({ useAuth: vi.fn() }));
 vi.mock('../../context/ToastContext', () => ({ useToast: vi.fn() }));
 vi.mock('../../services/api', () => ({
   api: {
-    users: { updatePreferences: vi.fn(), updateProfile: vi.fn() },
+    users: { updatePreferences: vi.fn(), updateProfile: vi.fn(), deleteAccount: vi.fn() },
     reports: { list: vi.fn() },
     reference: { getAreas: vi.fn(), getCounties: vi.fn() },
   },
@@ -20,6 +20,7 @@ vi.mock('../../services/api', () => ({
 
 const renderProfile = (role = 'resident') => {
   const refreshUser = vi.fn().mockResolvedValue(null);
+  const logout = vi.fn();
   useAuth.mockReturnValue({
     user: {
       id: 7,
@@ -33,11 +34,18 @@ const renderProfile = (role = 'resident') => {
       feature_tips_enabled: true,
     },
     refreshUser,
+    logout,
   });
+  function CurrentPath() {
+    const location = useLocation();
+    return <span data-testid="current-path">{location.pathname}</span>;
+  }
   return {
     refreshUser,
+    logout,
     ...render(
       <MemoryRouter>
+        <CurrentPath />
         <ResidentProfilePage />
       </MemoryRouter>,
     ),
@@ -50,6 +58,7 @@ describe('App Guide & Preferences', () => {
     useToast.mockReturnValue({ error: vi.fn() });
     api.users.updatePreferences.mockResolvedValue({});
     api.users.updateProfile.mockResolvedValue({});
+    api.users.deleteAccount.mockResolvedValue({ message: 'deleted' });
     api.reports.list.mockResolvedValue({ items: [] });
     api.reference.getAreas.mockResolvedValue([]);
     api.reference.getCounties.mockResolvedValue([
@@ -133,5 +142,68 @@ describe('App Guide & Preferences', () => {
     }));
     expect(openTour).toHaveBeenCalledOnce();
     window.removeEventListener('civicpulse:open-onboarding', openTour);
+  });
+
+  it('shows account deletion only for residents and explains retained attribution', async () => {
+    const user = userEvent.setup();
+    const resident = renderProfile();
+    await user.click(screen.getByRole('button', { name: 'Settings' }));
+    expect(screen.getByRole('heading', { name: 'Delete your account' })).toBeTruthy();
+    expect(screen.getByRole('region', { name: 'Delete your account' }).textContent)
+      .toContain('Deleted Resident');
+    resident.unmount();
+
+    renderProfile('authority');
+    await user.click(screen.getByRole('button', { name: 'Settings' }));
+    expect(screen.queryByRole('heading', { name: 'Delete your account' })).toBeNull();
+  });
+
+  it('requires the password and exact confirmation, then logs out after deletion', async () => {
+    const user = userEvent.setup();
+    const { logout } = renderProfile();
+    await user.click(screen.getByRole('button', { name: 'Settings' }));
+    const submit = screen.getByRole('button', { name: 'Permanently delete my account' });
+    expect(submit.disabled).toBe(true);
+    await user.type(screen.getByLabelText('Current password'), 'current-secret');
+    expect(submit.disabled).toBe(true);
+    await user.type(screen.getByLabelText(/Type DELETE MY ACCOUNT to confirm/), 'DELETE MY ACCOUNT');
+    expect(submit.disabled).toBe(false);
+
+    await user.click(submit);
+    await waitFor(() => expect(api.users.deleteAccount).toHaveBeenCalledWith(
+      'current-secret', 'DELETE MY ACCOUNT',
+    ));
+    expect(logout).toHaveBeenCalledOnce();
+    expect(screen.getByTestId('current-path').textContent).toBe('/');
+  });
+
+  it('shows deletion errors and prevents duplicate submissions while pending', async () => {
+    const user = userEvent.setup();
+    const { logout, unmount } = renderProfile();
+    let resolveDeletion;
+    api.users.deleteAccount.mockImplementation(() => new Promise((resolve) => {
+      resolveDeletion = resolve;
+    }));
+    await user.click(screen.getByRole('button', { name: 'Settings' }));
+    await user.type(screen.getByLabelText('Current password'), 'current-secret');
+    await user.type(screen.getByLabelText(/Type DELETE MY ACCOUNT to confirm/), 'DELETE MY ACCOUNT');
+    const submit = screen.getByRole('button', { name: 'Permanently delete my account' });
+    await user.click(submit);
+    expect(screen.getByRole('button', { name: 'Deleting account…' }).disabled).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Deleting account…' }));
+    expect(api.users.deleteAccount).toHaveBeenCalledOnce();
+    resolveDeletion({});
+    await waitFor(() => expect(logout).toHaveBeenCalledOnce());
+    unmount();
+
+    api.users.deleteAccount.mockRejectedValueOnce(new Error('Try again later'));
+    // Remount a fresh resident session to exercise a failed request.
+    const failed = renderProfile();
+    await user.click(screen.getByRole('button', { name: 'Settings' }));
+    await user.type(screen.getByLabelText('Current password'), 'current-secret');
+    await user.type(screen.getByLabelText(/Type DELETE MY ACCOUNT to confirm/), 'DELETE MY ACCOUNT');
+    await user.click(screen.getByRole('button', { name: 'Permanently delete my account' }));
+    expect((await screen.findByRole('alert')).textContent).toContain('Try again later');
+    expect(failed.logout).not.toHaveBeenCalled();
   });
 });

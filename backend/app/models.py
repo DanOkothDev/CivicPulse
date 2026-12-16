@@ -148,6 +148,8 @@ class User(db.Model):
     county_id = db.Column(db.Integer, db.ForeignKey('counties.id', ondelete='SET NULL'))
     department_id = db.Column(db.Integer, db.ForeignKey('departments.id', ondelete='SET NULL'))
     is_active = db.Column(db.Boolean, nullable=False, default=True)
+    email_verified = db.Column(db.Boolean, nullable=False, default=True, server_default='true')
+    email_verified_at = db.Column(db.DateTime(timezone=True), nullable=True)
     must_change_password = db.Column(db.Boolean, nullable=False, default=False)
     temporary_password_email_status = db.Column(db.String(16), nullable=True)
     token_version = db.Column(db.Integer, nullable=False, default=0, server_default='0')
@@ -181,6 +183,18 @@ class PasswordResetToken(db.Model):
     created_at = db.Column(db.DateTime(timezone=True), default=now, nullable=False)
     user = db.relationship('User', back_populates='password_reset_tokens')
     __table_args__ = (db.Index('ix_password_reset_tokens_user_open', 'user_id', 'used_at', 'expires_at'),)
+
+
+class EmailVerificationToken(db.Model):
+    __tablename__ = 'email_verification_tokens'
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey('users.id', ondelete='CASCADE'), nullable=False)
+    token_hash = db.Column(db.String(64), nullable=False, unique=True, index=True)
+    expires_at = db.Column(db.DateTime(timezone=True), nullable=False)
+    used_at = db.Column(db.DateTime(timezone=True))
+    created_at = db.Column(db.DateTime(timezone=True), default=now, nullable=False)
+    user = db.relationship('User')
+    __table_args__ = (db.Index('ix_email_verification_tokens_user_open', 'user_id', 'used_at', 'expires_at'),)
 
 
 class Report(db.Model):

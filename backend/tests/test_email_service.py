@@ -3,7 +3,7 @@ import smtplib
 import pytest
 from flask import Flask
 
-from app.email_service import EmailDeliveryError, send_password_reset_email, send_temporary_password
+from app.email_service import EmailDeliveryError, send_email_verification, send_password_reset_email, send_temporary_password
 
 
 class FakeSMTP:
@@ -70,6 +70,17 @@ def test_password_reset_email_has_expiring_link_and_text_and_html(smtp_app, monk
     assert url in message.get_body(preferencelist=('plain',)).get_content()
     assert '15 minutes' in message.get_body(preferencelist=('html',)).get_content()
     assert url in message.get_body(preferencelist=('html',)).get_content()
+
+
+def test_verification_email_uses_existing_smtp_configuration(smtp_app, monkeypatch):
+    clients = []
+    monkeypatch.setattr('app.email_service.smtplib.SMTP', lambda *args, **kwargs: clients.append(FakeSMTP(*args, **kwargs)) or clients[-1])
+    url = 'https://civicpulse.example/verify-email#token=opaque'
+    with smtp_app.app_context():
+        send_email_verification('person@example.test', 'Resident', url)
+    message = clients[0].sent[0]
+    assert 'Verify your CivicPulse email address' in message['Subject']
+    assert url in message.get_content()
 
 
 def test_missing_smtp_configuration_fails_without_exposing_secrets(smtp_app):

@@ -29,3 +29,17 @@ describe('revoked account login', () => {
     expect(error).not.toHaveBeenCalled();
   });
 });
+
+describe('unverified resident login', () => {
+  beforeEach(() => { login.mockReset(); error.mockReset(); });
+  it('guides the resident to email verification with their email prefilled', async () => {
+    login.mockRejectedValue(Object.assign(new Error('Verify your email'), { code: 'email_not_verified' }));
+    render(<MemoryRouter><LoginPage /></MemoryRouter>);
+    fireEvent.change(screen.getByLabelText(/email/i), { target: { value: 'resident@example.test' } });
+    fireEvent.change(screen.getByLabelText('Password *'), { target: { value: 'password123' } });
+    fireEvent.click(screen.getByRole('button', { name: /sign in/i }));
+    expect(await screen.findByRole('heading', { name: /verify your email first/i })).toBeTruthy();
+    expect(screen.getByRole('link', { name: /verify or resend email/i }).getAttribute('href'))
+      .toBe('/verify-email?email=resident%40example.test');
+  });
+});

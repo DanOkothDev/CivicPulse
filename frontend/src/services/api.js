@@ -72,6 +72,16 @@ export const api = {
     },
   },
   auth: {
+    verifyEmail(token) {
+      return request('/auth/verify-email', {
+        method: 'POST', public: true, body: JSON.stringify({ token }),
+      });
+    },
+    resendVerification(email) {
+      return request('/auth/resend-verification', {
+        method: 'POST', public: true, body: JSON.stringify({ email }),
+      });
+    },
     forgotPassword(email) {
       return request('/auth/forgot-password', {
         method: 'POST', public: true, body: JSON.stringify({ email }),
@@ -163,6 +173,12 @@ export const api = {
   },
 
   users: {
+    deleteAccount(current_password, confirmation) {
+      return request('/users/me/account', {
+        method: 'DELETE',
+        body: JSON.stringify({ current_password, confirmation }),
+      });
+    },
     updateProfile(patch) {
       return request('/users/me/profile', {
         method: 'PATCH',

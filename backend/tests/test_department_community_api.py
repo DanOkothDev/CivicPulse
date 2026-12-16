@@ -175,14 +175,18 @@ def test_verifier_only_sees_explicitly_assigned_feedback(app, client, make_user)
     assert client.get('/api/v1/community/verifications',headers=verifier).json['items']==[]
 
 
-def test_public_registration_closed_and_invitation_is_single_use(app, client, make_user, monkeypatch):
+def test_public_resident_registration_and_invitation_is_single_use(app, client, make_user, monkeypatch):
     from app.api import auth as auth_api
     from app.api import users as users_api
     monkeypatch.setattr(auth_api, '_require_rate', lambda *args: None)
+    monkeypatch.setattr(auth_api, 'enqueue', lambda *args: None)
     monkeypatch.setattr(users_api, '_require_rate', lambda *args: None)
     delivered={}
     monkeypatch.setattr(users_api, 'send_account_invitation', lambda email,name,url: delivered.update(url=url))
-    assert client.post('/api/v1/auth/register', json={'name':'Open','email':'open@example.test','password':'password123'}).status_code == 403
+    registration = client.post('/api/v1/auth/register', json={'name':'Open','email':'open@example.test','password':'password123'})
+    assert registration.status_code == 202 and 'token' not in registration.json
+    with app.app_context():
+        assert User.query.filter_by(email='open@example.test').one().role == 'resident'
     national_admin=_headers(client,make_user,role='admin',county_id=None)
     county_id=1
     invited=client.post('/api/v1/users/invitations',json={'name':'Invited Resident','email':f'{uuid.uuid4().hex}@test.civicpulse','role':'resident','county_id':county_id},headers=national_admin)

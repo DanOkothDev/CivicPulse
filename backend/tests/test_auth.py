@@ -7,12 +7,19 @@ def new_email():
     return f'{uuid.uuid4().hex[:10]}{DOMAIN}'
 
 
-def test_public_registration_is_closed(client):
+def test_public_registration_creates_only_unverified_residents(client, app, monkeypatch):
+    from app.models import User
+    monkeypatch.setattr('app.api.auth.enqueue', lambda *args: None)
+    email = new_email().upper()
     response = client.post('/api/v1/auth/register', json={
-        'name': 'Public', 'email': new_email(), 'password': 'password123', 'role': 'admin',
+        'name': 'Public', 'email': email, 'password': 'password1234', 'role': 'admin',
     })
-    assert response.status_code == 403
-    assert response.json['error']['code'] == 'registration_closed'
+    assert response.status_code == 202 and 'token' not in response.json
+    with app.app_context():
+        user = User.query.filter_by(email=email.lower()).one()
+        assert user.role == 'resident' and not user.email_verified
+        from werkzeug.security import check_password_hash
+        assert check_password_hash(user.password_hash, 'password1234')
 
 
 def test_login_success_and_case_insensitive_email(client, make_user):
