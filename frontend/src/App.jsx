@@ -28,6 +28,7 @@ import ResidentAnalyticsPage from './pages/resident/ResidentAnalyticsPage';
 import DepartmentCommunitiesPage from './pages/community/DepartmentCommunitiesPage';
 import DepartmentCommunityPage from './pages/community/DepartmentCommunityPage';
 import ActivateInvitationPage from './pages/auth/ActivateInvitationPage';
+import VerifyEmailPage from './pages/auth/VerifyEmailPage';
 import VerifierDashboardPage from './pages/verifier/VerifierDashboardPage';
 import AuthorityDashboardPage from './pages/authority/AuthorityDashboardPage';
 import AdminDashboardPage from './pages/admin/AdminDashboardPage';
@@ -117,6 +118,7 @@ export default function App() {
             <Route path="/login" element={<LoginPage />} />
             <Route path="/register" element={<RegisterPage />} />
             <Route path="/activate" element={<ActivateInvitationPage />} />
+            <Route path="/verify-email" element={<VerifyEmailPage />} />
             <Route path="/forgot-password" element={<ForgotPasswordPage />} />
             <Route path="/reset-password" element={<ResetPasswordPage />} />
             <Route path="/change-password" element={<RequireAuthentication><ChangePasswordPage /></RequireAuthentication>} />

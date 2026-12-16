@@ -1,11 +1,12 @@
 import hashlib
 import re
 import secrets
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 
-from werkzeug.security import generate_password_hash
+from werkzeug.security import check_password_hash, generate_password_hash
 
 from flask import Blueprint, current_app, jsonify, request
+from flask_jwt_extended import get_jwt
 
 from ..auth_utils import current_user, login_required, roles_required, serialize_user
 from ..constants import ROLES
@@ -13,7 +14,12 @@ from ..errors import ApiError
 from ..extensions import db
 from ..jobqueue import enqueue_background
 from ..jobs import send_staff_temporary_password
-from ..models import County, Department, CommunityInvitation, User, now
+from ..models import (
+    County, Department, CommunityInvitation, CommunityGroupMembership,
+    DepartmentCommunityMembership, EmailVerificationToken, Follow,
+    Notification, PasswordResetToken, QuarterlyAnalyticsDigest, CommunityFeedbackFollow,
+    User, now,
+)
 from ..email_service import send_account_invitation
 from .auth import _client_ip, _rate_key, _require_rate
 
@@ -233,6 +239,99 @@ def deactivate_account(user_id):
     user.token_version += 1
     db.session.commit()
     return jsonify(serialize_user(user))
+
+
+def _deleted_resident_email(user_id):
+    while True:
+        address = f'deleted-resident-{user_id}-{secrets.token_hex(16)}@deleted.invalid'
+        if not db.session.query(User.id).filter_by(email=address).first():
+            return address
+
+
+def _pseudonymize_resident(user, timestamp):
+    user.name = 'Deleted Resident'
+    user.email = _deleted_resident_email(user.id)
+    user.password_hash = generate_password_hash(secrets.token_urlsafe(64))
+    user.area_id = None
+    user.county_id = None
+    user.department_id = None
+    user.is_active = False
+    user.email_verified = False
+    user.email_verified_at = None
+    user.must_change_password = False
+    user.temporary_password_email_status = None
+    user.token_version += 1
+    user.onboarding_completed = False
+    user.onboarding_completed_at = None
+    user.product_tour_enabled = False
+    user.feature_tips_enabled = False
+
+    PasswordResetToken.query.filter_by(user_id=user.id, used_at=None).update(
+        {'used_at': timestamp}, synchronize_session=False,
+    )
+    EmailVerificationToken.query.filter_by(user_id=user.id, used_at=None).update(
+        {'used_at': timestamp}, synchronize_session=False,
+    )
+
+    # Remove private subscriptions and delivery records. Civic contributions,
+    # memberships, reactions, flags, and audit history remain attached to the
+    # pseudonymous user row so they retain their history and attribution.
+    Follow.query.filter_by(user_id=user.id).delete(synchronize_session=False)
+    Notification.query.filter_by(user_id=user.id).delete(synchronize_session=False)
+    QuarterlyAnalyticsDigest.query.filter_by(recipient_id=user.id).delete(synchronize_session=False)
+    CommunityFeedbackFollow.query.filter_by(user_id=user.id).delete(synchronize_session=False)
+    DepartmentCommunityMembership.query.filter_by(user_id=user.id, left_at=None).update(
+        {'left_at': timestamp}, synchronize_session=False,
+    )
+    CommunityGroupMembership.query.filter_by(user_id=user.id, status='active').update(
+        {'status': 'left', 'left_at': timestamp}, synchronize_session=False,
+    )
+    db.session.flush()
+
+
+@bp.delete('/users/me/account')
+@login_required
+def delete_my_account():
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or set(data) != {'current_password', 'confirmation'}:
+        raise ApiError('validation_error', 'Send current_password and confirmation', 422, {
+            'allowed': ['current_password', 'confirmation'],
+        })
+    current_password = data.get('current_password')
+    confirmation = data.get('confirmation')
+    if not isinstance(current_password, str) or not current_password:
+        raise ApiError('validation_error', 'Enter your current password', 422)
+    if confirmation != 'DELETE MY ACCOUNT':
+        raise ApiError('confirmation_required', 'Type DELETE MY ACCOUNT to confirm account deletion.', 422)
+
+    authenticated_user = current_user()
+    if authenticated_user.role != 'resident':
+        raise ApiError('forbidden', 'Only residents can delete their own accounts.', 403)
+
+    try:
+        # Refresh under a row lock so concurrent requests cannot both complete
+        # with stale account state or leave a partially anonymized account.
+        user = (User.query.filter_by(id=authenticated_user.id)
+                .populate_existing().with_for_update().one_or_none())
+        if (user is None or not user.is_active
+                or get_jwt().get('token_version') != user.token_version):
+            raise ApiError('unauthorized', 'This session is no longer valid.', 401)
+        if user.role != 'resident':
+            raise ApiError('forbidden', 'Only residents can delete their own accounts.', 403)
+        if not check_password_hash(user.password_hash, current_password):
+            raise ApiError('invalid_credentials', 'Current password is incorrect.', 401)
+
+        _pseudonymize_resident(user, datetime.now(timezone.utc))
+        db.session.commit()
+    except ApiError:
+        db.session.rollback()
+        raise
+    except Exception as error:
+        db.session.rollback()
+        current_app.logger.warning('Resident account deletion rolled back (%s)', type(error).__name__)
+        raise ApiError('service_unavailable', 'Account deletion could not be completed. Please try again.', 503)
+
+    return jsonify(message='Your account has been deactivated and your identity pseudonymized.'), 200
 
 
 def _account_not_found():

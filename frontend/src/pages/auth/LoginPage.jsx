@@ -25,6 +25,7 @@ export default function LoginPage() {
   const [rememberMe, setRememberMe] = useState(true);
   const [loading, setLoading] = useState(false);
   const [accountRevoked, setAccountRevoked] = useState(false);
+  const [emailUnverified, setEmailUnverified] = useState(false);
   const [reviewRequested, setReviewRequested] = useState(false);
 
   const { login } = useAuth();
@@ -66,6 +67,10 @@ export default function LoginPage() {
         setAccountRevoked(true);
         return;
       }
+      if (err.code === "email_not_verified") {
+        setEmailUnverified(true);
+        return;
+      }
       toast.error(
         err.message ||
           "Could not sign in. Please check your email and password.",
@@ -97,6 +102,10 @@ export default function LoginPage() {
         </section>
       </main>
     );
+  }
+
+  if (emailUnverified) {
+    return <main className="min-h-screen bg-[#E6F5F8] px-4 py-10 flex items-center justify-center"><section className="w-full max-w-lg rounded-3xl border border-[#cfe9f0] bg-white p-8 text-center shadow-xl"><Mail size={30} className="mx-auto text-[#1B8FC0]"/><h1 className="mt-4 text-2xl font-extrabold text-[#0B5A9C]">Verify your email first</h1><p className="mt-3 text-sm leading-6 text-slate-600">This resident account needs email verification before sign-in.</p><Link to={`/verify-email?email=${encodeURIComponent(email)}`} className="mt-6 inline-flex min-h-11 w-full items-center justify-center rounded-xl bg-[#0B5A9C] px-4 font-semibold text-white">Verify or resend email</Link><button type="button" onClick={()=>setEmailUnverified(false)} className="mt-3 text-sm font-semibold text-[#0B5A9C]">Return to sign in</button></section></main>;
   }
 
   return (

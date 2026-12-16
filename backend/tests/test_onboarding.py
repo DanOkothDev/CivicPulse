@@ -194,7 +194,9 @@ def test_staff_creation_uses_hashed_activation_invitation(client, token_for, app
     with app.app_context():
         invitation = db.session.get(CommunityInvitation, response.json['id'])
         assert invitation.used_at is not None
-        assert User.query.filter_by(email=invitation.email).one().must_change_password is False
+        activated_user = User.query.filter_by(email=invitation.email).one()
+        assert activated_user.must_change_password is False
+        assert activated_user.email_verified is True
 
 
 def test_staff_invitation_delivery_failure_does_not_create_account(client, token_for, app, monkeypatch):

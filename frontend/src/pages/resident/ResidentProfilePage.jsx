@@ -13,7 +13,7 @@ import {
 import { useAuth } from "../../context/AuthContext";
 import { useToast } from "../../context/ToastContext";
 import { api } from "../../services/api";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { roleFeatureGuides } from "../../components/onboarding/featureContent";
 import ReportCard from "../../components/ui/ReportCard";
 import EmptyState from "../../components/ui/EmptyState";
@@ -66,7 +66,8 @@ function DetailTile({ label, icon: Icon, children }) {
 }
 
 export default function ResidentProfilePage() {
-  const { user, refreshUser } = useAuth();
+  const { user, refreshUser, logout } = useAuth();
+  const navigate = useNavigate();
   const toast = useToast();
   const [activeTab, setActiveTab] = useState("overview");
   const [reports, setReports] = useState([]);
@@ -81,7 +82,12 @@ export default function ResidentProfilePage() {
   });
   const [savingPreference, setSavingPreference] = useState(false);
   const [replayPending, setReplayPending] = useState(false);
+  const [deletionPassword, setDeletionPassword] = useState("");
+  const [deletionConfirmation, setDeletionConfirmation] = useState("");
+  const [deletingAccount, setDeletingAccount] = useState(false);
+  const [deletionError, setDeletionError] = useState("");
   const preferenceRequestRef = useRef(false);
+  const deletionRequestRef = useRef(false);
 
   // Load the theme font once
   useEffect(() => {
@@ -173,6 +179,25 @@ export default function ResidentProfilePage() {
       toast.error(`Could not update your county: ${error.message}`);
     } finally {
       setCountyLoading(false);
+    }
+  };
+
+  const deleteAccount = async (event) => {
+    event.preventDefault();
+    if (deletionRequestRef.current || !deletionPassword
+        || deletionConfirmation !== "DELETE MY ACCOUNT") return;
+    deletionRequestRef.current = true;
+    setDeletingAccount(true);
+    setDeletionError("");
+    try {
+      await api.users.deleteAccount(deletionPassword, deletionConfirmation);
+      logout();
+      navigate("/", { replace: true });
+    } catch (error) {
+      setDeletionError(error.message || "We could not delete your account. Please try again.");
+    } finally {
+      deletionRequestRef.current = false;
+      setDeletingAccount(false);
     }
   };
 
@@ -469,6 +494,54 @@ export default function ResidentProfilePage() {
                 ))}
               </div>
             </div>
+
+            {user?.role === "resident" && (
+              <section aria-labelledby="delete-account-heading" className="rounded-3xl border border-rose-200 bg-white p-6 shadow-sm">
+                <h2 id="delete-account-heading" className="text-base font-extrabold text-rose-800">Delete your account</h2>
+                <p className="mt-2 text-sm leading-6 text-slate-700">
+                  Deletion permanently disables sign-in and removes your account identity and profile details. Your reports, feedback, comments, and civic history will remain, attributed to <strong>Deleted Resident</strong>.
+                </p>
+                <p className="mt-2 text-xs leading-5 text-slate-500">
+                  Text you submitted and attached files are retained as civic records. Review them for personal information before continuing; this action will not edit their contents.
+                </p>
+                <form onSubmit={deleteAccount} className="mt-5 max-w-xl space-y-4">
+                  <label htmlFor="delete-account-password" className="block text-sm font-semibold text-slate-700">
+                    Current password
+                    <input
+                      id="delete-account-password"
+                      type="password"
+                      autoComplete="current-password"
+                      required
+                      value={deletionPassword}
+                      onChange={(event) => setDeletionPassword(event.target.value)}
+                      disabled={deletingAccount}
+                      className="mt-2 w-full rounded-xl border border-rose-200 bg-white px-4 py-3 text-sm focus:border-rose-500 focus:outline-none focus:ring-2 focus:ring-rose-200 disabled:opacity-60"
+                    />
+                  </label>
+                  <label htmlFor="delete-account-confirmation" className="block text-sm font-semibold text-slate-700">
+                    Type <span className="font-mono">DELETE MY ACCOUNT</span> to confirm
+                    <input
+                      id="delete-account-confirmation"
+                      type="text"
+                      autoComplete="off"
+                      required
+                      value={deletionConfirmation}
+                      onChange={(event) => setDeletionConfirmation(event.target.value)}
+                      disabled={deletingAccount}
+                      className="mt-2 w-full rounded-xl border border-rose-200 bg-white px-4 py-3 text-sm focus:border-rose-500 focus:outline-none focus:ring-2 focus:ring-rose-200 disabled:opacity-60"
+                    />
+                  </label>
+                  {deletionError && <p role="alert" className="rounded-xl bg-rose-50 p-3 text-sm text-rose-800">{deletionError}</p>}
+                  <button
+                    type="submit"
+                    disabled={deletingAccount || !deletionPassword || deletionConfirmation !== "DELETE MY ACCOUNT"}
+                    className="min-h-11 rounded-xl bg-rose-700 px-5 py-3 text-sm font-bold text-white hover:bg-rose-800 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    {deletingAccount ? "Deleting account…" : "Permanently delete my account"}
+                  </button>
+                </form>
+              </section>
+            )}
           </div>
         )}
       </div>

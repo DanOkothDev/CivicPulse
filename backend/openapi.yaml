@@ -40,12 +40,50 @@ paths:
           application/json:
             schema: {$ref: '#/components/schemas/RegisterRequest'}
       responses:
-        '201':
-          description: Account created
+        '202':
+          description: Account created without a session; email_status reports whether delivery was queued
           content:
             application/json:
-              schema: {$ref: '#/components/schemas/AuthResponse'}
+              schema: {$ref: '#/components/schemas/MessageResponse'}
         '409': {$ref: '#/components/responses/Conflict'}
+        '422': {$ref: '#/components/responses/Invalid'}
+  /auth/verify-email:
+    post:
+      tags: [Auth]
+      summary: Verify a resident email address
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token]
+              properties:
+                token: {type: string, maxLength: 256}
+      responses:
+        '200': {description: Email verified or already verified}
+        '400': {description: Verification token invalid or expired}
+        '409': {description: Verification token was already used}
+        '422': {$ref: '#/components/responses/Invalid'}
+  /auth/resend-verification:
+    post:
+      tags: [Auth]
+      summary: Request another resident verification email
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email]
+              properties:
+                email: {type: string, format: email, maxLength: 255}
+      responses:
+        '200': {description: Generic response that does not confirm account existence}
+        '429': {description: Too many resend requests}
+        '503': {description: Rate-limiting service temporarily unavailable}
         '422': {$ref: '#/components/responses/Invalid'}
   /auth/login:
     post:
@@ -69,6 +107,7 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/AuthResponse'}
         '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
   /auth/me:
     get:
       tags: [Auth]
@@ -97,6 +136,27 @@ paths:
         '200': {description: Password updated}
         '403': {$ref: '#/components/responses/Forbidden'}
         '422': {$ref: '#/components/responses/Invalid'}
+  /users/me/account:
+    delete:
+      tags: [Auth]
+      summary: Pseudonymize and deactivate the authenticated resident account
+      description: Preserves civic contributions and attributes them to Deleted Resident. Only residents can use this endpoint.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [current_password, confirmation]
+              properties:
+                current_password: {type: string}
+                confirmation: {type: string, enum: ['DELETE MY ACCOUNT']}
+      responses:
+        '200': {description: Account deactivated and pseudonymized}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '422': {$ref: '#/components/responses/Invalid'}
+        '503': {description: Deletion transaction rolled back; retry later}
   /counties:
     get:
       tags: [Reference]
@@ -1005,7 +1065,7 @@ components:
       properties:
         name: {type: string, maxLength: 120}
         email: {type: string, format: email, maxLength: 255}
-        password: {type: string, minLength: 8}
+        password: {type: string, minLength: 10, maxLength: 128}
         area_id: {type: integer}
         county_id: {type: integer, description: County record ID obtained from GET /counties}
     AuthResponse:
@@ -1013,6 +1073,11 @@ components:
       properties:
         token: {type: string}
         user: {$ref: '#/components/schemas/AuthenticatedUser'}
+    MessageResponse:
+      type: object
+      properties:
+        message: {type: string}
+        email_status: {type: string, enum: [queued, unavailable]}
     User:
       type: object
       properties:

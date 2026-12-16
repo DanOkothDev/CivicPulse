@@ -146,3 +146,45 @@ def send_account_invitation(recipient, name, activation_url):
         raise
     except (OSError, ValueError, smtplib.SMTPException) as error:
         raise EmailDeliveryError('Could not deliver the account invitation') from error
+
+
+def send_email_verification(recipient, name, verification_url):
+    """Send a time-limited resident email verification link."""
+    config = current_app.config
+    host = str(config.get('SMTP_HOST') or '').strip()
+    sender = str(config.get('SMTP_FROM_EMAIL') or '').strip()
+    if not host or not sender:
+        raise EmailDeliveryError('SMTP_HOST and SMTP_FROM_EMAIL must be configured')
+    message = EmailMessage()
+    message['Subject'] = 'Verify your CivicPulse email address'
+    message['From'] = sender
+    message['To'] = recipient
+    message.set_content(
+        f"Hello {name},\n\nVerify your CivicPulse email address using this link within 24 hours:\n\n"
+        f"{verification_url}\n\nIf you did not create this account, you can ignore this email."
+    )
+    try:
+        port = int(config.get('SMTP_PORT') or 587)
+        if not 1 <= port <= 65535:
+            raise ValueError
+        username = str(config.get('SMTP_USERNAME') or '').strip()
+        smtp_password = str(config.get('SMTP_PASSWORD') or '')
+        if bool(username) != bool(smtp_password):
+            raise EmailDeliveryError('SMTP authentication settings are incomplete')
+        if config.get('SMTP_USE_SSL'):
+            with smtplib.SMTP_SSL(host, port, timeout=20, context=ssl.create_default_context()) as smtp:
+                if username:
+                    smtp.login(username, smtp_password)
+                smtp.send_message(message)
+        else:
+            with smtplib.SMTP(host, port, timeout=20) as smtp:
+                smtp.ehlo()
+                smtp.starttls(context=ssl.create_default_context())
+                smtp.ehlo()
+                if username:
+                    smtp.login(username, smtp_password)
+                smtp.send_message(message)
+    except EmailDeliveryError:
+        raise
+    except (OSError, ValueError, smtplib.SMTPException) as error:
+        raise EmailDeliveryError('Could not deliver the verification email') from error

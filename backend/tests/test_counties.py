@@ -61,16 +61,36 @@ def create_report(client, headers, lat, lon, category_id=1):
     return client.post('/api/v1/reports', data=data, headers=headers, content_type='multipart/form-data')
 
 
-def test_public_registration_is_disabled_even_with_county_selection(client, app):
+def test_public_registration_with_county_selection_creates_unverified_resident(client, app, monkeypatch):
+    monkeypatch.setattr('app.api.auth.enqueue', lambda *args: None)
     county_id = make_county(app, 'County A', 'county-a', (0, 0, 2, 2))
     r = client.post('/api/v1/auth/register', json={
         'name': 'Ada',
         'email': 'ada@example.com',
-        'password': 'password123',
+        'password': 'password1234',
         'county_id': county_id,
     })
-    assert r.status_code == 403
-    assert r.json['error']['code'] == 'registration_closed'
+    assert r.status_code == 202
+    assert 'token' not in r.json
+    with app.app_context():
+        user = User.query.filter_by(email='ada@example.com').one()
+        assert user.role == 'resident'
+        assert user.county_id == county_id
+        assert user.email_verified is False
+
+    spoofed = client.post('/api/v1/auth/register', json={
+        'name': 'Grace',
+        'email': 'grace@example.com',
+        'password': 'password1234',
+        'county_id': county_id,
+        'role': 'admin',
+    })
+    assert spoofed.status_code == 202
+    with app.app_context():
+        user = User.query.filter_by(email='grace@example.com').one()
+        assert user.role == 'resident'
+        assert user.county_id == county_id
+        assert user.email_verified is False
 
 
 def test_counties_endpoint_returns_all_seeded_counties(client):

@@ -10,3 +10,9 @@
 /local-report-images.zip
 __pycache__/
 *.py[cod]
+backend/civicpulse_pre_community_migration_20261127_133320.dump
+backend/civicpulse_pre_community_migration_20261127_133340.dump
+backend/civicpulse_pre_community_migration_20261127_133410.dump
+*.zip
+/CivicPulse-Deployment
+/CivicPulse Docs
