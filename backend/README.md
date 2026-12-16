@@ -49,9 +49,12 @@ CivicAI calls the provider from the backend. Set `GROQ_API_KEY` to use Groq with
 | GET | `/areas` | Anyone | Areas (wards or zones) |
 | POST | `/areas` | Admin | Create an area, optionally with a GeoJSON Polygon boundary |
 | PATCH | `/areas/{id}` | Admin | Set or clear an area's GeoJSON Polygon boundary |
-| POST | `/auth/register` | Anyone | Create a resident account. Returns `{token, user}` |
+| POST | `/auth/register` | Anyone | Create an unverified resident account; returns 202 without a JWT |
+| POST | `/auth/verify-email` | Anyone | Verify a resident account using its one-time email token |
+| POST | `/auth/resend-verification` | Anyone | Request another verification email (generic response and rate limited) |
 | POST | `/auth/login` | Anyone | Log in. Returns `{token, user}` |
 | GET | `/auth/me` | Logged in | The current user |
+| DELETE | `/users/me/account` | Resident | Confirm password and `DELETE MY ACCOUNT` to deactivate and pseudonymize the current account; civic contributions remain attributed to `Deleted Resident` |
 | GET | `/counties` | Anyone | List the seeded Kenyan counties |
 | GET | `/counties/{id}/departments` | Anyone | List departments configured for a county |
 | POST | `/counties/{id}/departments` | County admin, national admin | Create a county department |
