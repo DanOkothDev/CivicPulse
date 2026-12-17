@@ -12,6 +12,7 @@ import {
   View,
 } from 'react-native';
 import { CameraView, useCameraPermissions, type CameraType } from 'expo-camera';
+import { Ionicons } from '@expo/vector-icons';
 import * as Crypto from 'expo-crypto';
 import * as Location from 'expo-location';
 import { colors } from '../../theme/colors';
@@ -21,12 +22,14 @@ type LocationSnapshot = Pick<CaptureMetadata, 'latitude' | 'longitude' | 'accura
 
 type CameraScreenProps = {
   onClose: () => void;
+  onOpenGallery: () => void;
   onConfirm: (capture: CaptureMetadata) => Promise<void>;
   saving: boolean;
   saveError: string;
+  visible: boolean;
 };
 
-export default function CameraScreen({ onClose, onConfirm, saving, saveError }: CameraScreenProps) {
+export default function CameraScreen({ onClose, onOpenGallery, onConfirm, saving, saveError, visible }: CameraScreenProps) {
   const [permission, requestPermission, getPermission] = useCameraPermissions();
   const [refreshedPermission, setRefreshedPermission] = useState<typeof permission>(null);
   const [permissionRequested, setPermissionRequested] = useState(false);
@@ -37,6 +40,7 @@ export default function CameraScreen({ onClose, onConfirm, saving, saveError }: 
   const [permissionActionError, setPermissionActionError] = useState('');
   const [permissionBusy, setPermissionBusy] = useState(false);
   const [locationStatus, setLocationStatus] = useState<'getting' | 'available' | 'unavailable'>('getting');
+  const [showAvailableLocation, setShowAvailableLocation] = useState(true);
   const [locationCanAskAgain, setLocationCanAskAgain] = useState<boolean | null>(null);
   const [locationError, setLocationError] = useState('');
   const locationStatusRef = useRef<'getting' | 'available' | 'unavailable'>('getting');
@@ -46,6 +50,15 @@ export default function CameraScreen({ onClose, onConfirm, saving, saveError }: 
   const cameraRef = useRef<CameraView>(null);
   const confirmationInProgress = useRef(false);
   const currentPermission = refreshedPermission ?? permission;
+
+  useEffect(() => {
+    if (locationStatus === 'available') {
+      setShowAvailableLocation(true);
+      const timeout = setTimeout(() => setShowAvailableLocation(false), 3000);
+      return () => clearTimeout(timeout);
+    }
+    setShowAvailableLocation(true);
+  }, [locationStatus]);
 
   function updateLocationStatus(status: 'getting' | 'available' | 'unavailable') {
     locationStatusRef.current = status;
@@ -232,13 +245,14 @@ export default function CameraScreen({ onClose, onConfirm, saving, saveError }: 
   }
 
   if (!permissionRequested || !currentPermission) {
-    return <FeedbackScreen onClose={onClose} title="Preparing camera" message="Please wait while we check camera access." loading />;
+    return <FeedbackScreen onClose={onClose} hidden={!visible} title="Preparing camera" message="Please wait while we check camera access." loading />;
   }
 
   if (!currentPermission.granted) {
     return (
       <FeedbackScreen
         onClose={onClose}
+        hidden={!visible}
         title="Camera access needed"
         message={currentPermission.canAskAgain
           ? 'Camera access lets CivicPulse Camera take a photograph. Allow access to continue.'
@@ -253,14 +267,18 @@ export default function CameraScreen({ onClose, onConfirm, saving, saveError }: 
   }
 
   return (
-    <SafeAreaView style={styles.safeArea}>
+    <SafeAreaView style={[styles.safeArea, !visible && styles.hidden]}>
       {capture ? (
         <View style={styles.previewContainer}>
           <Image source={{ uri: capture.photoUri }} style={styles.previewImage} resizeMode="contain" />
           <View style={styles.previewHeader}>
-            <Pressable onPress={onClose} disabled={saving} accessibilityRole="button" style={styles.headerButton}><Text style={styles.headerButtonText}>Close</Text></Pressable>
+            <Pressable onPress={onClose} disabled={saving} accessibilityRole="button" accessibilityLabel="Close camera" style={styles.headerButton}>
+              <Ionicons name="close" size={24} color="#FFFFFF" />
+            </Pressable>
             <Text style={styles.previewTitle}>Review photo</Text>
-            <View style={styles.headerSpacer} />
+            <Pressable onPress={onOpenGallery} accessibilityRole="button" accessibilityLabel="Open My Captures" style={styles.headerButton}>
+              <Ionicons name="images-outline" size={21} color="#FFFFFF" />
+            </Pressable>
           </View>
           <View style={styles.previewActions}>
             <Pressable onPress={() => { setCapture(null); setError(''); }} disabled={saving} style={styles.secondaryButton} accessibilityRole="button">
@@ -277,17 +295,13 @@ export default function CameraScreen({ onClose, onConfirm, saving, saveError }: 
         <View style={styles.cameraContainer}>
           <CameraView ref={cameraRef} style={StyleSheet.absoluteFill} facing={facing} />
           <View style={styles.cameraHeader}>
-            <Pressable onPress={onClose} accessibilityRole="button" accessibilityLabel="Close camera" style={styles.headerButton}>
-              <Text style={styles.headerButtonText}>Close</Text>
-            </Pressable>
             <Text style={styles.cameraTitle}>Capture issue</Text>
-            <Pressable onPress={() => setFacing((current) => current === 'back' ? 'front' : 'back')} accessibilityRole="button" accessibilityLabel="Flip camera" style={styles.headerButton}>
-              <Text style={styles.headerButtonText}>Flip</Text>
-            </Pressable>
           </View>
           {!!error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
           <View style={styles.locationStatus}>
-            <Text style={styles.locationStatusText}>{locationStatus === 'getting' ? 'Getting location' : locationStatus === 'available' ? 'Location available' : 'Location unavailable'}</Text>
+            {(locationStatus === 'unavailable' || (locationStatus === 'available' && showAvailableLocation) || locationStatus === 'getting') && (
+              <Text style={styles.locationStatusText}>{locationStatus === 'getting' ? 'Getting location' : locationStatus === 'available' ? 'Location available' : 'Location unavailable'}</Text>
+            )}
             {locationStatus === 'unavailable' && locationCanAskAgain === false && (
               <Pressable onPress={openLocationSettings} accessibilityRole="button"><Text style={styles.locationSettings}>Open Settings</Text></Pressable>
             )}
@@ -297,16 +311,28 @@ export default function CameraScreen({ onClose, onConfirm, saving, saveError }: 
             {!!locationError && <Text accessibilityRole="alert" style={styles.locationError}>{locationError}</Text>}
           </View>
           <View style={styles.cameraFooter}>
-            <Text style={styles.offlineLabel}>Camera works offline</Text>
-            <Pressable
-              onPress={takePhoto}
-              disabled={busy}
-              accessibilityRole="button"
-              accessibilityLabel="Take photo"
-              style={({ pressed }) => [styles.shutterOuter, pressed && styles.shutterPressed, busy && styles.disabled]}
-            >
-              {busy ? <ActivityIndicator color={colors.primary} /> : <View style={styles.shutterInner} />}
-            </Pressable>
+            <View style={styles.cameraControls}>
+              <Pressable onPress={onClose} accessibilityRole="button" accessibilityLabel="Close camera" style={styles.headerButton}>
+                <Ionicons name="close" size={25} color="#FFFFFF" />
+              </Pressable>
+              <Pressable
+                onPress={takePhoto}
+                disabled={busy}
+                accessibilityRole="button"
+                accessibilityLabel="Take photo"
+                style={({ pressed }) => [styles.shutterOuter, styles.centerShutter, pressed && styles.shutterPressed, busy && styles.disabled]}
+              >
+                {busy ? <ActivityIndicator color={colors.primary} /> : <View style={styles.shutterInner} />}
+              </Pressable>
+              <View style={styles.headerActions}>
+                <Pressable onPress={onOpenGallery} accessibilityRole="button" accessibilityLabel="Open My Captures" style={styles.headerButton}>
+                  <Ionicons name="images-outline" size={21} color="#FFFFFF" />
+                </Pressable>
+                <Pressable onPress={() => setFacing((current) => current === 'back' ? 'front' : 'back')} accessibilityRole="button" accessibilityLabel="Flip camera" style={styles.headerButton}>
+                  <Ionicons name="camera-reverse-outline" size={23} color="#FFFFFF" />
+                </Pressable>
+              </View>
+            </View>
           </View>
         </View>
       )}
@@ -314,8 +340,9 @@ export default function CameraScreen({ onClose, onConfirm, saving, saveError }: 
   );
 }
 
-function FeedbackScreen({ onClose, title, message, loading = false, actionError = '', action }: {
+function FeedbackScreen({ onClose, hidden = false, title, message, loading = false, actionError = '', action }: {
   onClose: () => void;
+  hidden?: boolean;
   title: string;
   message: string;
   loading?: boolean;
@@ -323,7 +350,7 @@ function FeedbackScreen({ onClose, title, message, loading = false, actionError 
   action?: { label: string; onPress: () => void; disabled?: boolean };
 }) {
   return (
-    <SafeAreaView style={styles.feedbackScreen}>
+    <SafeAreaView style={[styles.feedbackScreen, hidden && styles.hidden]}>
       <Pressable onPress={onClose} accessibilityRole="button" style={styles.closeTextButton}><Text style={styles.closeText}>‹  Back</Text></Pressable>
       <View style={styles.feedbackContent}>
         {loading && <ActivityIndicator color={colors.primary} size="large" />}
@@ -347,13 +374,17 @@ function FeedbackScreen({ onClose, title, message, loading = false, actionError 
 
 const styles = StyleSheet.create({
   safeArea: { flex: 1, backgroundColor: '#07131D' },
+  hidden: { display: 'none' },
   cameraContainer: { flex: 1, justifyContent: 'space-between', backgroundColor: '#07131D' },
-  cameraHeader: { paddingHorizontal: 18, paddingTop: 12, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  cameraHeader: { paddingTop: 12, alignItems: 'center' },
+  headerActions: { flexDirection: 'row', alignItems: 'center', gap: 7 },
   cameraTitle: { color: '#FFFFFF', fontSize: 16, fontWeight: '700' },
   headerButton: { minWidth: 58, minHeight: 42, borderRadius: 22, paddingHorizontal: 12, justifyContent: 'center', alignItems: 'center', backgroundColor: '#102638CC' },
   headerButtonText: { color: '#FFFFFF', fontSize: 14, fontWeight: '700' },
   error: { marginHorizontal: 20, padding: 12, borderRadius: 10, backgroundColor: '#8A2534', color: '#FFFFFF', textAlign: 'center', overflow: 'hidden' },
-  cameraFooter: { alignItems: 'center', paddingBottom: 28, gap: 15 },
+  cameraFooter: { alignItems: 'center', paddingHorizontal: 18, paddingBottom: 24, gap: 13 },
+  cameraControls: { width: '100%', minHeight: 78, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', position: 'relative' },
+  centerShutter: { position: 'absolute', left: '50%', marginLeft: -38 },
   offlineLabel: { color: '#FFFFFF', fontSize: 13, fontWeight: '600', backgroundColor: '#102638CC', paddingHorizontal: 12, paddingVertical: 7, borderRadius: 16 },
   shutterOuter: { width: 76, height: 76, borderRadius: 38, borderWidth: 5, borderColor: '#FFFFFF', alignItems: 'center', justifyContent: 'center' },
   shutterPressed: { opacity: 0.72, transform: [{ scale: 0.96 }] },

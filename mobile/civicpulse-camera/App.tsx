@@ -3,9 +3,10 @@ import CameraScreen from './src/features/camera/CameraScreen';
 import type { CaptureMetadata } from './src/features/camera/types';
 import HomeScreen from './src/features/home/HomeScreen';
 import { getPendingCaptureCount, initializeCaptureStorage, saveCapture } from './src/features/captures/captureStorage';
+import MyCapturesScreen from './src/features/captures/MyCapturesScreen';
 
 export default function App() {
-  const [screen, setScreen] = useState<'home' | 'camera'>('home');
+  const [screen, setScreen] = useState<'home' | 'camera' | 'gallery'>('home');
   const [notice, setNotice] = useState('');
   const [pendingCount, setPendingCount] = useState(0);
   const [storageReady, setStorageReady] = useState(false);
@@ -58,14 +59,19 @@ export default function App() {
     }
   }
 
-  if (screen === 'camera') {
+  if (screen === 'camera' || screen === 'gallery') {
     return (
-      <CameraScreen
-        saving={saving}
-        saveError={saveError}
-        onClose={() => setScreen('home')}
-        onConfirm={confirmCapture}
-      />
+      <>
+        <CameraScreen
+          visible={screen === 'camera'}
+          saving={saving}
+          saveError={saveError}
+          onClose={() => setScreen('home')}
+          onOpenGallery={() => setScreen('gallery')}
+          onConfirm={confirmCapture}
+        />
+        {screen === 'gallery' && <MyCapturesScreen onBack={() => setScreen('camera')} />}
+      </>
     );
   }
 

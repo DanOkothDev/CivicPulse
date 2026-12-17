@@ -93,6 +93,36 @@ export async function getStoredCapture(captureId: string): Promise<StoredCapture
   };
 }
 
+export async function getStoredCaptures(): Promise<StoredCapture[]> {
+  const database = await initialize();
+  const rows = await database.getAllAsync<{
+    capture_id: string;
+    captured_at: string;
+    latitude: number | null;
+    longitude: number | null;
+    accuracy: number | null;
+    location_status: CaptureMetadata['locationStatus'];
+    photo_uri: string;
+    sync_status: string;
+  }>(
+    `SELECT capture_id, captured_at, latitude, longitude, accuracy,
+            location_status, photo_uri, sync_status
+     FROM captures
+     ORDER BY captured_at DESC`,
+  );
+
+  return rows.map((row) => ({
+    captureId: row.capture_id,
+    capturedAt: row.captured_at,
+    latitude: row.latitude,
+    longitude: row.longitude,
+    accuracy: row.accuracy,
+    locationStatus: row.location_status,
+    photoUri: row.photo_uri,
+    syncStatus: row.sync_status,
+  }));
+}
+
 /** Persist a confirmed camera capture without replacing any existing capture file. */
 export function saveCapture(capture: CaptureMetadata): Promise<StoredCapture> {
   const inProgress = savesInProgress.get(capture.captureId);
