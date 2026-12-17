@@ -21,10 +21,12 @@ type LocationSnapshot = Pick<CaptureMetadata, 'latitude' | 'longitude' | 'accura
 
 type CameraScreenProps = {
   onClose: () => void;
-  onConfirm: (capture: CaptureMetadata) => void;
+  onConfirm: (capture: CaptureMetadata) => Promise<void>;
+  saving: boolean;
+  saveError: string;
 };
 
-export default function CameraScreen({ onClose, onConfirm }: CameraScreenProps) {
+export default function CameraScreen({ onClose, onConfirm, saving, saveError }: CameraScreenProps) {
   const [permission, requestPermission, getPermission] = useCameraPermissions();
   const [refreshedPermission, setRefreshedPermission] = useState<typeof permission>(null);
   const [permissionRequested, setPermissionRequested] = useState(false);
@@ -42,6 +44,7 @@ export default function CameraScreen({ onClose, onConfirm }: CameraScreenProps) 
     latitude: null, longitude: null, accuracy: null, locationStatus: 'unavailable',
   });
   const cameraRef = useRef<CameraView>(null);
+  const confirmationInProgress = useRef(false);
   const currentPermission = refreshedPermission ?? permission;
 
   function updateLocationStatus(status: 'getting' | 'available' | 'unavailable') {
@@ -216,6 +219,18 @@ export default function CameraScreen({ onClose, onConfirm }: CameraScreenProps) 
     }
   }
 
+  async function confirmPhoto() {
+    if (!capture || saving || confirmationInProgress.current) return;
+    confirmationInProgress.current = true;
+    try {
+      await onConfirm(capture);
+    } catch {
+      // The parent supplies the persistence error; retain capture for retry.
+    } finally {
+      confirmationInProgress.current = false;
+    }
+  }
+
   if (!permissionRequested || !currentPermission) {
     return <FeedbackScreen onClose={onClose} title="Preparing camera" message="Please wait while we check camera access." loading />;
   }
@@ -243,19 +258,20 @@ export default function CameraScreen({ onClose, onConfirm }: CameraScreenProps) 
         <View style={styles.previewContainer}>
           <Image source={{ uri: capture.photoUri }} style={styles.previewImage} resizeMode="contain" />
           <View style={styles.previewHeader}>
-            <Pressable onPress={onClose} accessibilityRole="button" style={styles.headerButton}><Text style={styles.headerButtonText}>Close</Text></Pressable>
+            <Pressable onPress={onClose} disabled={saving} accessibilityRole="button" style={styles.headerButton}><Text style={styles.headerButtonText}>Close</Text></Pressable>
             <Text style={styles.previewTitle}>Review photo</Text>
             <View style={styles.headerSpacer} />
           </View>
           <View style={styles.previewActions}>
-            <Pressable onPress={() => { setCapture(null); setError(''); }} style={styles.secondaryButton} accessibilityRole="button">
+            <Pressable onPress={() => { setCapture(null); setError(''); }} disabled={saving} style={styles.secondaryButton} accessibilityRole="button">
               <Text style={styles.secondaryButtonText}>Retake</Text>
             </Pressable>
-            <Pressable onPress={() => onConfirm(capture)} style={styles.primaryButton} accessibilityRole="button">
-              <Text style={styles.primaryButtonText}>Confirm photo</Text>
+            <Pressable onPress={confirmPhoto} disabled={saving} style={[styles.primaryButton, saving && styles.disabled]} accessibilityRole="button">
+              {saving ? <ActivityIndicator color="#FFFFFF" /> : <Text style={styles.primaryButtonText}>Confirm photo</Text>}
             </Pressable>
           </View>
-          <Text style={styles.temporaryNote}>This photo is temporary and won’t be saved after leaving this screen.</Text>
+          {!!saveError && <Text accessibilityRole="alert" style={styles.saveError}>{saveError}</Text>}
+          <Text style={styles.temporaryNote}>Confirm to save this photo on your device. If saving fails, you can retry.</Text>
         </View>
       ) : (
         <View style={styles.cameraContainer}>
@@ -353,6 +369,7 @@ const styles = StyleSheet.create({
   secondaryButtonText: { color: colors.text, fontSize: 15, fontWeight: '700' },
   primaryButton: { flex: 1, minHeight: 52, borderRadius: 15, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.primary },
   primaryButtonText: { color: '#FFFFFF', fontSize: 15, fontWeight: '700' },
+  saveError: { position: 'absolute', bottom: 155, left: 28, right: 28, color: '#FFFFFF', backgroundColor: '#8A2534', padding: 11, borderRadius: 10, textAlign: 'center', fontSize: 13 },
   temporaryNote: { position: 'absolute', bottom: 98, left: 28, right: 28, textAlign: 'center', color: '#FFFFFF', fontSize: 12 },
   feedbackScreen: { flex: 1, backgroundColor: colors.background, padding: 22 },
   closeTextButton: { alignSelf: 'flex-start', paddingVertical: 8, paddingRight: 14 },

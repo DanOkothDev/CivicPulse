@@ -19,7 +19,8 @@
         {
           "locationWhenInUsePermission": "Allow CivicPulse Camera to attach your location to issue photographs."
         }
-      ]
+      ],
+      "expo-sqlite"
     ],
     "android": {
       "package": "ke.nexalabs.civicpulsecamera"

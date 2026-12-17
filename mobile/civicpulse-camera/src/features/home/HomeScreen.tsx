@@ -1,119 +1,107 @@
-import { Pressable, SafeAreaView, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ComponentProps } from 'react';
+import { Alert, Image, Pressable, SafeAreaView, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
-import { colors } from '../../theme/colors';
+import { Ionicons } from '@expo/vector-icons';
+import { LinearGradient } from 'expo-linear-gradient';
 
 type HomeScreenProps = {
   onCapture: () => void;
+  pendingCount: number;
   notice: string;
   onDismissNotice: () => void;
+  onLearnMore?: () => void;
 };
 
-export default function HomeScreen({ onCapture, notice, onDismissNotice }: HomeScreenProps) {
+type IconName = ComponentProps<typeof Ionicons>['name'];
+
+const NAVY = '#06214A';
+const BLUE = '#0D86C9';
+const GREEN = '#178A2C';
+
+const FEATURES: { icon: IconName; title: string; body: string; green?: boolean }[] = [
+  { icon: 'camera', title: 'Capture Easily', body: 'Take clear photos\nwith location info' },
+  { icon: 'location', title: 'Attach Location', body: 'Know exactly where\nthe issue is', green: true },
+  { icon: 'cloud-upload', title: 'Sync When Online', body: 'Your reports sync\nwith CivicPulse' },
+  { icon: 'shield-checkmark', title: 'Help Your Community', body: 'Contribute to a\nbetter county', green: true },
+];
+
+export default function HomeScreen({ onCapture, pendingCount, notice, onDismissNotice, onLearnMore }: HomeScreenProps) {
+  const width = Math.min(useWindowDimensions().width, 480);
+  // Converts a measurement on the 850px-wide mockup to this screen
+  const s = (n: number) => (n * width) / 850;
+  const text = (size: number, color = NAVY, weight: '400' | '700' = '400') => ({
+    fontSize: s(size), color, fontWeight: weight, textAlign: 'center' as const,
+  });
+  const pressed = ({ pressed: p }: { pressed: boolean }) => ({ opacity: p ? 0.85 : 1, transform: [{ scale: p ? 0.98 : 1 }] });
 
   return (
     <SafeAreaView style={styles.safeArea}>
       <StatusBar style="dark" />
-      <ScrollView contentContainerStyle={styles.content}>
-        <View style={styles.brandRow}>
-          <View style={styles.brandMark}><Text style={styles.brandMarkText}>CP</Text></View>
-          <View>
-            <Text style={styles.brandName}>CivicPulse</Text>
-            <Text style={styles.brandSub}>CAMERA</Text>
-          </View>
+      <ScrollView style={styles.scroll} contentContainerStyle={{ width, alignSelf: 'center' }} bounces={false}>
+        <Image
+          source={require('./home-hero.png')}
+          style={{ width, height: s(848) }}
+          accessible
+          accessibilityLabel="CivicPulse Camera. Offline ready. Capture local issues, build a better Kenya. Take photos of community issues with accurate location details."
+        />
+
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', paddingHorizontal: s(33), marginTop: s(5), columnGap: s(19), rowGap: s(22) }}>
+          {FEATURES.map((f) => (
+            <View key={f.title} style={[styles.card, { width: s(382), height: s(239), borderRadius: s(34), paddingTop: s(7) }]}>
+              <View style={{ width: s(95), height: s(95), borderRadius: s(48), alignItems: 'center', justifyContent: 'center', backgroundColor: f.green ? '#DCF5E6' : '#D3E9FC' }}>
+                <Ionicons name={f.icon} size={s(70)} color={f.green ? GREEN : '#0D418F'} />
+              </View>
+              <Text allowFontScaling={false} style={[text(30, NAVY, '700'), { marginTop: s(5) }]}>{f.title}</Text>
+              <Text allowFontScaling={false} style={[text(23), { lineHeight: s(28) }]}>{f.body}</Text>
+              <View style={{ width: s(78), height: s(5), borderRadius: s(3), marginTop: s(14), backgroundColor: f.green ? GREEN : BLUE }} />
+            </View>
+          ))}
         </View>
 
-        <View style={styles.welcome}>
-          <Text style={styles.eyebrow}>YOUR COMMUNITY, IN FOCUS</Text>
-          <Text style={styles.heading}>Make a difference{ '\n' }where you live.</Text>
-          <Text style={styles.intro}>Capture local issues and help your community get the attention it deserves.</Text>
-        </View>
+        <Pressable accessibilityRole="button" onPress={onCapture} style={(state) => [{ marginHorizontal: s(33), marginTop: s(28) }, pressed(state)]}>
+          <LinearGradient colors={['#0A9DB4', '#063B6B']} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={[styles.row, { height: s(105), borderRadius: s(53) }]}>
+            <Ionicons name="camera" size={s(76)} color="#FFFFFF" />
+            <View style={{ width: s(3), height: s(62), backgroundColor: '#FFFFFF', marginHorizontal: s(28) }} />
+            <Text allowFontScaling={false} style={text(39, '#FFFFFF', '700')}>Start Capturing</Text>
+            <Ionicons name="chevron-forward" size={s(48)} color="#FFFFFF" style={{ position: 'absolute', right: s(30) }} />
+          </LinearGradient>
+        </Pressable>
+        <Text style={[text(23, NAVY, '700'), { marginTop: s(12) }]}>
+          {pendingCount} {pendingCount === 1 ? 'capture' : 'captures'} pending
+        </Text>
 
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel="Capture issue"
-          onPress={onCapture}
-          style={({ pressed }) => [styles.captureButton, pressed && styles.captureButtonPressed]}
+          onPress={onLearnMore ?? (() => Alert.alert('CivicPulse Camera', 'Take photos of community issues with accurate location details.'))}
+          style={(state) => [styles.row, styles.outline, { height: s(66), marginHorizontal: s(133), marginTop: s(23), borderRadius: s(33), gap: s(18), borderWidth: Math.max(1, s(2.5)) }, pressed(state)]}
         >
-          <Text style={styles.captureIcon}>＋</Text>
-          <View style={styles.captureTextWrap}>
-            <Text style={styles.captureTitle}>Capture Issue</Text>
-            <Text style={styles.captureSubtitle}>Take a photo of a local issue</Text>
-          </View>
-          <Text style={styles.arrow}>›</Text>
+          <Ionicons name="information-circle" size={s(50)} color={NAVY} />
+          <Text allowFontScaling={false} style={text(31, NAVY, '700')}>Learn More</Text>
         </Pressable>
-        {notice ? (
-          <Pressable onPress={onDismissNotice} accessibilityRole="button" accessibilityLabel="Dismiss message">
-            <Text accessibilityLiveRegion="polite" style={styles.notice}>{notice}</Text>
-          </Pressable>
-        ) : null}
 
-        <View style={styles.sectionHeading}>
-          <Text style={styles.sectionTitle}>Your captures</Text>
-          <Text style={styles.count}>0 pending</Text>
-        </View>
-        <View style={styles.card}>
-          <View style={styles.emptyIcon}><Text style={styles.emptyIconText}>▧</Text></View>
-          <View style={styles.cardCopy}>
-            <Text style={styles.cardTitle}>Nothing captured yet</Text>
-            <Text style={styles.cardBody}>Your saved issue photos will appear here, ready to sync.</Text>
-          </View>
-        </View>
-
-        <Text style={styles.sectionTitle}>Sync status</Text>
-        <View style={styles.syncCard}>
-          <View style={styles.syncIcon}><Text style={styles.syncIconText}>↻</Text></View>
-          <View style={styles.cardCopy}>
-            <Text style={styles.cardTitle}>Ready when you are</Text>
-            <Text style={styles.cardBody}>Sign in when you’re ready to sync your captures.</Text>
-          </View>
-          <View style={styles.statusPill}><View style={styles.statusDot} /><Text style={styles.statusText}>Ready</Text></View>
-        </View>
-
-        <View style={styles.infoCard}>
-          <Text style={styles.infoTitle}>Works offline</Text>
-          <Text style={styles.infoBody}>You can capture photographs without internet or an account. Sign-in is only needed when you want to synchronize captures.</Text>
-        </View>
+        <Image
+          source={require('./home-footer.png')}
+          style={{ width, height: s(228), marginTop: -s(39), zIndex: -1 }}
+          accessible
+          accessibilityLabel="Powered by NexaLabs. CivicPulse, a NexaLabs innovation."
+        />
       </ScrollView>
+
+      {notice ? (
+        <Pressable onPress={onDismissNotice} accessibilityRole="button" accessibilityLabel="Dismiss message" style={styles.toast}>
+          <Text accessibilityLiveRegion="polite" style={styles.toastText}>{notice}</Text>
+        </Pressable>
+      ) : null}
     </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
-  safeArea: { flex: 1, backgroundColor: colors.background },
-  content: { paddingHorizontal: 22, paddingTop: 18, paddingBottom: 36 },
-  brandRow: { flexDirection: 'row', alignItems: 'center', gap: 11 },
-  brandMark: { width: 44, height: 44, borderRadius: 14, backgroundColor: colors.primary, alignItems: 'center', justifyContent: 'center' },
-  brandMarkText: { color: '#FFFFFF', fontSize: 15, fontWeight: '800', letterSpacing: 0.5 },
-  brandName: { color: colors.text, fontSize: 18, fontWeight: '800', letterSpacing: -0.3 },
-  brandSub: { color: colors.primary, fontSize: 10, fontWeight: '800', letterSpacing: 2.1, marginTop: 2 },
-  welcome: { marginTop: 38, marginBottom: 24 },
-  eyebrow: { color: colors.primary, fontSize: 11, fontWeight: '800', letterSpacing: 1.4 },
-  heading: { color: colors.text, fontSize: 31, lineHeight: 38, fontWeight: '800', letterSpacing: -0.8, marginTop: 10 },
-  intro: { color: colors.muted, fontSize: 15, lineHeight: 22, marginTop: 10 },
-  captureButton: { minHeight: 82, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 17, borderRadius: 18, backgroundColor: colors.primary, shadowColor: colors.primaryDark, shadowOpacity: 0.16, shadowRadius: 12, shadowOffset: { width: 0, height: 6 }, elevation: 3 },
-  captureButtonPressed: { backgroundColor: colors.primaryDark, transform: [{ scale: 0.99 }] },
-  captureIcon: { color: '#FFFFFF', fontSize: 29, fontWeight: '400', marginRight: 14 },
-  captureTextWrap: { flex: 1 },
-  captureTitle: { color: '#FFFFFF', fontSize: 17, fontWeight: '800' },
-  captureSubtitle: { color: '#E0EFF9', fontSize: 12, marginTop: 4 },
-  arrow: { color: '#FFFFFF', fontSize: 30, marginLeft: 8 },
-  notice: { color: colors.primaryDark, fontSize: 13, marginTop: 9, marginLeft: 4 },
-  sectionHeading: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 29, marginBottom: 12 },
-  sectionTitle: { color: colors.text, fontSize: 17, fontWeight: '800', marginBottom: 12 },
-  count: { color: colors.muted, fontSize: 12, fontWeight: '700', marginBottom: 12 },
-  card: { flexDirection: 'row', alignItems: 'center', padding: 16, borderRadius: 16, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border, marginBottom: 25 },
-  emptyIcon: { width: 42, height: 42, borderRadius: 13, backgroundColor: colors.paleBlue, alignItems: 'center', justifyContent: 'center', marginRight: 13 },
-  emptyIconText: { color: colors.primary, fontSize: 22 },
-  cardCopy: { flex: 1 },
-  cardTitle: { color: colors.text, fontSize: 14, fontWeight: '700' },
-  cardBody: { color: colors.muted, fontSize: 12, lineHeight: 18, marginTop: 4 },
-  syncCard: { flexDirection: 'row', alignItems: 'center', padding: 15, borderRadius: 16, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border },
-  syncIcon: { width: 38, height: 38, borderRadius: 12, backgroundColor: colors.successBackground, alignItems: 'center', justifyContent: 'center', marginRight: 11 },
-  syncIconText: { color: colors.success, fontSize: 23 },
-  statusPill: { flexDirection: 'row', alignItems: 'center', gap: 5, borderRadius: 20, backgroundColor: colors.successBackground, paddingHorizontal: 9, paddingVertical: 6, marginLeft: 7 },
-  statusDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: colors.success },
-  statusText: { color: colors.success, fontSize: 10, fontWeight: '800' },
-  infoCard: { padding: 16, backgroundColor: colors.paleBlue, borderRadius: 16, marginTop: 22 },
-  infoTitle: { color: colors.primaryDark, fontSize: 14, fontWeight: '800' },
-  infoBody: { color: colors.text, fontSize: 13, lineHeight: 20, marginTop: 6 },
+  safeArea: { flex: 1, backgroundColor: '#CDE1FE' },
+  scroll: { backgroundColor: '#EFF5FD' },
+  card: { alignItems: 'center', backgroundColor: '#F6F9FF', borderWidth: 1, borderColor: '#FFFFFF', elevation: 3, shadowColor: '#0D418F', shadowOpacity: 0.12, shadowRadius: 8, shadowOffset: { width: 0, height: 3 } },
+  row: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center' },
+  outline: { borderColor: NAVY, backgroundColor: '#F6F9FF' },
+  toast: { position: 'absolute', left: 16, right: 16, bottom: 24, padding: 14, borderRadius: 14, backgroundColor: NAVY },
+  toastText: { color: '#FFFFFF', fontSize: 13, textAlign: 'center' },
 });
