@@ -13,14 +13,19 @@ def get_queue():
     return Queue(current_app.config['QUEUE_NAME'], connection=get_redis())
 
 
-def enqueue(func, *args):
+def enqueue(func, *args, **enqueue_options):
     """QUEUE_MODE=redis: put the job on the queue (a worker runs it, retrying up to 3 times).
     QUEUE_MODE=inline: run it right now inside the request (handy when no worker is running)."""
     if current_app.config['QUEUE_MODE'] == 'inline':
         return func(*args)
-    return get_queue().enqueue(
-        func, *args, retry=Retry(max=3, interval=[10, 60, 300]),
-        job_timeout=300, result_ttl=3600, failure_ttl=7 * 24 * 3600)
+    options = {
+        'retry': Retry(max=3, interval=[10, 60, 300]),
+        'job_timeout': 300,
+        'result_ttl': 3600,
+        'failure_ttl': 7 * 24 * 3600,
+    }
+    options.update(enqueue_options)
+    return get_queue().enqueue(func, *args, **options)
 
 
 def enqueue_background(func, *args):
