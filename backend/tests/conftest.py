@@ -1,5 +1,39 @@
 import os
 import uuid
+from pathlib import Path
+
+from dotenv import dotenv_values
+from sqlalchemy.engine import make_url
+
+BACKEND_ROOT = Path(__file__).resolve().parents[1]
+
+
+def configure_pytest_database_environment(env_file=None):
+    """Load the dedicated test connection before importing application config."""
+    settings = dotenv_values(env_file or BACKEND_ROOT / '.env')
+    test_url = os.environ.get('CIVICPULSE_TEST_DATABASE_URL') or settings.get(
+        'CIVICPULSE_TEST_DATABASE_URL'
+    )
+    test_database = os.environ.get('CIVICPULSE_TEST_DATABASE') or settings.get(
+        'CIVICPULSE_TEST_DATABASE'
+    )
+    if not test_database:
+        return False
+    if test_url:
+        try:
+            resolved_test_url = make_url(test_url).set(database=test_database)
+            test_url = resolved_test_url.render_as_string(hide_password=False)
+        except Exception:
+            return False
+        # This override exists only in pytest's process. Normal app startup still
+        # reads DATABASE_URL directly from its regular environment.
+        os.environ['DATABASE_URL'] = test_url
+    if test_database:
+        os.environ['CIVICPULSE_TEST_DATABASE'] = test_database
+    return bool(test_url and test_database)
+
+
+PYTEST_DATABASE_CONFIGURED = configure_pytest_database_environment()
 
 import pytest
 from flask import jsonify
@@ -15,14 +49,46 @@ from app.models import (
     Area,
     Category,
     CommunityInvitation,
+    CapturePhoto,
     County,
     Department,
     QuarterlyAnalyticsBatch,
     Report,
+    ReportDraft,
     User,
 )
 
 DOMAIN = '@test.civicpulse'
+
+
+def resolve_test_database_uri(test_database, base_database_url, production_database_urls=()):
+    """Validate and construct the effective disposable PostgreSQL test URL."""
+    if not test_database or not test_database.strip():
+        raise RuntimeError('Set CIVICPULSE_TEST_DATABASE to a dedicated disposable database; the test fixture recreates its schema.')
+    try:
+        base_url = make_url(base_database_url)
+        target_url = base_url.set(database=test_database.strip())
+        production_urls = [make_url(value) for value in production_database_urls if value]
+    except Exception:
+        raise RuntimeError('The test database configuration is invalid.') from None
+    if target_url.get_backend_name() != 'postgresql' or not target_url.host or not target_url.database:
+        raise RuntimeError('Backend tests require a PostgreSQL test database URL with a host and database name.')
+    target_name = target_url.database.casefold()
+    base_name = (base_url.database or '').casefold()
+    target_endpoint = (target_url.host.casefold(), target_url.port or 5432)
+    production_names = {url.database.casefold() for url in production_urls if url.database}
+    production_endpoints = {
+        (url.host.casefold(), url.port or 5432)
+        for url in production_urls if url.host
+    }
+    name_parts = set(target_name.replace('-', '_').split('_'))
+    if (target_name == base_name or target_name in production_names
+            or target_endpoint in production_endpoints
+            or target_name == 'civicpulse'
+            or name_parts.intersection({'prod', 'production', 'dev', 'development'})
+            or not name_parts.intersection({'test', 'testing', 'pytest', 'tmp'})):
+        raise RuntimeError('CIVICPULSE_TEST_DATABASE must be distinct from development/production databases and have a disposable test name.')
+    return target_url.render_as_string(hide_password=False)
 
 
 @pytest.fixture
@@ -33,9 +99,15 @@ def app(tmp_path):
             'Set CIVICPULSE_TEST_DATABASE to a dedicated disposable test database; '
             'the test fixture recreates its schema.'
         )
-    test_database_uri = make_url(
-        Config.SQLALCHEMY_DATABASE_URI
-    ).set(database=test_database).render_as_string(hide_password=False)
+    base_test_url = (
+        os.environ.get('CIVICPULSE_TEST_DATABASE_URL')
+        or Config.SQLALCHEMY_DATABASE_URI
+    )
+    test_database_uri = resolve_test_database_uri(
+        test_database, base_test_url,
+        (os.environ.get('PRODUCTION_DATABASE_URL'),
+         os.environ.get('CIVICPULSE_PRODUCTION_DATABASE_URL')),
+    )
 
     app = create_app({
         'TESTING': True,
@@ -80,6 +152,14 @@ def app(tmp_path):
         ]
 
         if ids:
+            ReportDraft.query.filter(
+                ReportDraft.resident_id.in_(ids)
+            ).delete(synchronize_session=False)
+
+            CapturePhoto.query.filter(
+                CapturePhoto.resident_id.in_(ids)
+            ).delete(synchronize_session=False)
+
             Report.query.filter(
                 Report.created_by.in_(ids)
             ).delete(synchronize_session=False)
