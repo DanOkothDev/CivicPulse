@@ -243,6 +243,7 @@ POST /reports -> saved -> job queued -> response sent
 - **No worker?** Set `QUEUE_MODE=inline` in `.env` and report processing runs inside the request instead (slower). Staff onboarding email still requires the Docker RQ worker and Redis, so keep those running to deliver temporary passwords.
 - **A queue problem never blocks a report.** If Redis enqueueing fails, the API tries the AI processing inline after the report is saved. If inline processing also fails, it logs the report id; queue it later with `flask --app wsgi process-reports <id>`. Jobs accepted by Redis are retried 3 times (after 10 s, 60 s and 5 min) and then kept in the failed list for a week.
 - **Run the checks on existing reports** (for example the seeded demo data): `flask --app wsgi process-reports --all`, or `flask --app wsgi process-reports 12 13`.
+- **Expire camera drafts:** eligible draft APIs enforce `expires_at` directly, and `flask --app wsgi expire-capture-drafts` marks elapsed drafts as expired without deleting captures or photos. No in-app scheduler is configured; invoke the command periodically from the deployment's existing scheduler if persisted statuses should be updated promptly.
 
 ### Plugging in Teammate 3's functions (Task 20)
 

@@ -6,8 +6,10 @@ from flask import Blueprint, current_app, jsonify, request, send_file
 from ..auth_utils import current_user, roles_required
 from ..capture_service import (
     create_capture,
+    get_resident_capture_draft,
     get_resident_capture,
     get_resident_capture_photo,
+    list_resident_capture_drafts,
     serialize_capture,
 )
 from ..models import CapturePhoto
@@ -45,6 +47,38 @@ def list_captures():
         CapturePhoto.created_at.desc(), CapturePhoto.id.desc(),
     ).all()
     return jsonify(items=[serialize_capture(capture) for capture in captures])
+
+
+def _draft_json(draft):
+    capture = draft.capture
+    category = draft.category
+    return {
+        'id': draft.id,
+        'capture_id': capture.capture_uuid,
+        'created_at': draft.created_at.isoformat(),
+        'expires_at': draft.expires_at.isoformat(),
+        'captured_at': capture.captured_at.isoformat(),
+        'latitude': capture.latitude,
+        'longitude': capture.longitude,
+        'category': {'id': category.id, 'name': category.name} if category else None,
+        'description': draft.description,
+        'address': draft.address,
+        'landmark': draft.landmark,
+    }
+
+
+@bp.get('/captures/drafts')
+@roles_required('resident')
+def list_capture_drafts():
+    drafts = list_resident_capture_drafts(current_user().id)
+    return jsonify(items=[_draft_json(draft) for draft in drafts])
+
+
+@bp.get('/captures/drafts/<int:draft_id>')
+@roles_required('resident')
+def get_capture_draft(draft_id):
+    draft = get_resident_capture_draft(current_user().id, draft_id)
+    return jsonify(_draft_json(draft))
 
 
 @bp.get('/captures/<capture_uuid>')

@@ -15,6 +15,10 @@ vi.mock("../../services/api", () => ({
       create: vi.fn(),
       submitClassificationFeedback: vi.fn(),
     },
+    captures: {
+      getDraft: vi.fn(),
+      submitDraft: vi.fn(),
+    },
     reference: { getCategories: vi.fn() },
   },
 }));
@@ -29,9 +33,9 @@ vi.mock("../../components/ui/ImageUploadComponent", () => ({
 }));
 vi.mock("../../components/ui/MapComponent", () => ({ default: () => <div /> }));
 
-function renderReportForm() {
+function renderReportForm(initialEntries = ["/report/new"]) {
   return render(
-    <MemoryRouter>
+    <MemoryRouter initialEntries={initialEntries}>
       <ReportIssuePage />
     </MemoryRouter>,
   );
@@ -51,6 +55,7 @@ describe("resident report classification", () => {
     ]);
     api.reports.create.mockResolvedValue({ id: 42 });
     api.reports.submitClassificationFeedback.mockResolvedValue({});
+    api.captures.submitDraft.mockResolvedValue({ id: 42 });
   });
 
   it("shows a named suggestion and submits the resident's category correction", async () => {
@@ -136,5 +141,36 @@ describe("resident report classification", () => {
         accepted: false,
       });
     });
+  });
+
+  it("submits a camera draft through the report workflow without asking for another photo", async () => {
+    const user = userEvent.setup();
+    api.captures.getDraft.mockResolvedValue({
+      id: 9,
+      capture_id: "capture-uuid",
+      captured_at: "2026-12-19T14:25:30+00:00",
+      latitude: 10.25,
+      longitude: 10.5,
+      category: { id: 1, name: "Pothole" },
+      description: "Captured issue",
+      address: "Main Street",
+      landmark: null,
+    });
+    renderReportForm(["/report/new?capture_draft_id=9"]);
+
+    await screen.findByText(/This private camera photo was captured/);
+    await user.click(screen.getByRole("button", { name: "Submit report" }));
+
+    await waitFor(() => {
+      expect(api.captures.submitDraft).toHaveBeenCalledWith(9, {
+        category_id: 1,
+        lat: 10.25,
+        lon: 10.5,
+        description: "Captured issue",
+        address: "Main Street",
+        landmark: "",
+      });
+    });
+    expect(api.reports.create).not.toHaveBeenCalled();
   });
 });

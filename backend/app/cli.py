@@ -16,6 +16,7 @@ from .county_boundaries import (
 )
 from .civicai import GROQ_RESPONSES_TOOL_MODELS, list_groq_models
 from .constants import DEFAULT_CATEGORIES, ROLES
+from .capture_service import expire_capture_drafts
 from .extensions import db
 from .jobqueue import enqueue, queue_info
 from .jobs import process_new_capture, process_new_report
@@ -210,6 +211,12 @@ def register_cli(app):
                 job_id=f'capture:{capture_id}:{uuid.uuid4().hex}',
             )
         click.echo(f'Queued {len(ids)} capture(s).')
+
+    @app.cli.command('expire-capture-drafts')
+    def expire_capture_drafts_command():
+        """Mark 48-hour-old private capture drafts expired; retain captures and photos."""
+        count = expire_capture_drafts()
+        click.echo(f'Expired {count} capture draft(s).')
 
     @app.cli.command('export-approved-feedback')
     @click.option('--output', required=True, type=click.Path(dir_okay=False, writable=True))

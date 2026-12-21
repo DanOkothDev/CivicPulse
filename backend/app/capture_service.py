@@ -2,14 +2,23 @@
 import math
 import uuid
 import logging
+from io import BytesIO
 from datetime import datetime, timedelta, timezone
 
 from azure.core.exceptions import ResourceNotFoundError
+from geoalchemy2 import Geometry
+from geoalchemy2.elements import WKTElement
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy import cast, func
+from werkzeug.datastructures import FileStorage
 
+from .constants import DEPARTMENT_CATEGORY_MAP
 from .errors import ApiError
 from .extensions import db
-from .models import CapturePhoto, ReportDraft
+from .models import (
+    Area, CapturePhoto, Category, County, Department, Report, ReportDraft,
+    StatusEvent,
+)
 from .storage import delete_photo, photo_extension, read_photo, save_photo
 
 logger = logging.getLogger(__name__)
@@ -224,3 +233,156 @@ def get_resident_capture_photo(resident_id, capture_uuid):
         raise ApiError('server_error', 'Capture photo content type unavailable.', 500)
 
     return content, detected_type
+
+
+def list_resident_capture_drafts(resident_id, now=None):
+    now = now or datetime.now(timezone.utc)
+    return (ReportDraft.query.filter_by(resident_id=resident_id, status='reviewable')
+            .filter(ReportDraft.expires_at > now)
+            .order_by(ReportDraft.created_at.desc(), ReportDraft.id.desc())
+            .all())
+
+
+def get_resident_capture_draft(resident_id, draft_id, now=None):
+    now = now or datetime.now(timezone.utc)
+    draft = ReportDraft.query.filter_by(
+        id=draft_id, resident_id=resident_id, status='reviewable',
+    ).filter(ReportDraft.expires_at > now).first()
+    if draft is None:
+        raise ApiError('not_found', 'Capture draft not found', 404)
+    return draft
+
+
+def expire_capture_drafts(now=None):
+    """Mark elapsed drafts expired without touching their captures or photos."""
+    now = now or datetime.now(timezone.utc)
+    count = (ReportDraft.query.filter(
+        ReportDraft.status == 'reviewable',
+        ReportDraft.expires_at <= now,
+    ).update({ReportDraft.status: 'expired'}, synchronize_session=False))
+    db.session.commit()
+    return count
+
+
+def _draft_submission_values(draft, values):
+    values = values or {}
+    category_id = values.get('category_id', draft.category_id)
+    try:
+        category_id = int(category_id)
+    except (TypeError, ValueError):
+        category_id = None
+    category = db.session.get(Category, category_id) if category_id is not None else None
+    if category is None:
+        raise ApiError('validation_error', 'Choose a valid category', 422,
+                       {'category_id': 'Choose a valid category'})
+
+    coordinates = []
+    for field, stored_value, minimum, maximum in (
+        ('lat', draft.capture.latitude, -90, 90),
+        ('lon', draft.capture.longitude, -180, 180),
+    ):
+        value = values.get(field, stored_value)
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            number = None
+        if number is None or not math.isfinite(number) or not minimum <= number <= maximum:
+            message = 'Latitude must be a number from -90 to 90' if field == 'lat' else 'Longitude must be a number from -180 to 180'
+            raise ApiError('validation_error', message, 422, {field: message})
+        coordinates.append(number)
+
+    description = values.get('description', draft.description)
+    description = (description or '').strip() or None
+    if description and len(description) > 500:
+        raise ApiError('validation_error', 'Keep the description under 500 characters', 422,
+                       {'description': 'Keep it under 500 characters'})
+
+    address = values.get('address', draft.address)
+    address = (address or '').strip() or None
+    if address and len(address) > 255:
+        raise ApiError('validation_error', 'Keep the address under 255 characters', 422,
+                       {'address': 'Keep it under 255 characters'})
+
+    landmark = values.get('landmark', draft.landmark)
+    landmark = (landmark or '').strip() or None
+    if landmark and len(landmark) > 120:
+        raise ApiError('validation_error', 'Keep the landmark under 120 characters', 422,
+                       {'landmark': 'Keep it under 120 characters'})
+
+    return category, coordinates[0], coordinates[1], description, address, landmark
+
+
+def submit_capture_draft(resident_id, draft_id, values):
+    draft = (ReportDraft.query.filter_by(id=draft_id, resident_id=resident_id)
+             .with_for_update().first())
+    if draft is None:
+        raise ApiError('not_found', 'Capture draft not found', 404)
+    if draft.status == 'submitted':
+        return db.session.get(Report, draft.report_id), False
+
+    now = datetime.now(timezone.utc)
+    if draft.status == 'reviewable' and draft.expires_at <= now:
+        draft.status = 'expired'
+        db.session.commit()
+        raise ApiError('draft_expired', 'This capture draft has expired', 410)
+    if draft.status != 'reviewable':
+        raise ApiError('draft_expired', 'This capture draft has expired', 410)
+
+    category, lat, lon, description, address, landmark = _draft_submission_values(draft, values)
+    point = WKTElement(f'POINT({lon} {lat})', srid=4326)
+    point_geom = cast(point, Geometry)
+    area = (
+        Area.query.filter(Area.boundary.isnot(None))
+        .filter(func.ST_Covers(cast(Area.boundary, Geometry), point_geom))
+        .order_by(func.ST_Area(cast(Area.boundary, Geometry)).asc())
+        .first()
+    )
+    county = County.resolve_for_point(lat, lon)
+    if county is None:
+        raise ApiError(
+            'unresolved_location',
+            'The report location could not be resolved to a county boundary. Please move the marker to a point within a Kenyan county.',
+            422,
+        )
+
+    department_name = DEPARTMENT_CATEGORY_MAP.get(category.name)
+    department = (
+        Department.query.filter_by(county_id=county.id, name=department_name).first()
+        if department_name else None
+    )
+
+    capture = draft.capture
+    content, content_type = get_resident_capture_photo(resident_id, capture.capture_uuid)
+    upload = FileStorage(
+        stream=BytesIO(content), filename='capture.jpg', content_type=content_type,
+    )
+    extension = photo_extension(upload)
+    if extension is None:
+        raise ApiError('server_error', 'Capture photo content type unavailable.', 500)
+    report_photo_path = save_photo(upload, extension)
+    try:
+        report = Report(
+            category_id=category.id,
+            description=description,
+            address=address,
+            landmark=landmark,
+            location=point,
+            area_id=area.id if area else None,
+            county_id=county.id,
+            department_id=department.id if department else None,
+            photo_path=report_photo_path,
+            created_by=resident_id,
+        )
+        db.session.add(report)
+        db.session.flush()
+        db.session.add(StatusEvent(
+            report_id=report.id, status='reported', changed_by=resident_id,
+        ))
+        draft.status = 'submitted'
+        draft.report_id = report.id
+        db.session.commit()
+        return report, True
+    except Exception:
+        db.session.rollback()
+        _cleanup_capture_photo(report_photo_path)
+        raise

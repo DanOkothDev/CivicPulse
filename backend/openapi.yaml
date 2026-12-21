@@ -19,6 +19,7 @@ servers:
 tags:
   - name: Auth
   - name: Reports
+  - name: Captures
   - name: Workflow
   - name: Duplicates
   - name: Notifications
@@ -363,6 +364,66 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ReportPage'}
+  /captures/drafts:
+    get:
+      tags: [Captures]
+      summary: List the current resident's eligible camera drafts
+      description: Returns only reviewable drafts whose 48-hour expiry is in the future.
+      responses:
+        '200':
+          description: Eligible private drafts belonging to the authenticated resident
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CaptureDraftPage'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+  /captures/drafts/{id}:
+    parameters:
+      - {$ref: '#/components/parameters/DraftId'}
+    get:
+      tags: [Captures]
+      summary: Get an eligible camera draft owned by the current resident
+      responses:
+        '200':
+          description: The private draft
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CaptureDraft'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+  /reports/drafts/{id}/submit:
+    parameters:
+      - {$ref: '#/components/parameters/DraftId'}
+    post:
+      tags: [Reports]
+      summary: Submit an eligible camera draft as a report
+      description: |
+        The draft must belong to the authenticated resident and be unexpired.
+        The captured photo is copied to report storage; the original capture and
+        private photo remain retained. Repeating submission returns the existing report.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CaptureDraftSubmission'}
+      responses:
+        '201':
+          description: Report created
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Report'}
+        '200':
+          description: The report created by a previous submission of this draft
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Report'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '410':
+          description: The draft has expired and cannot be submitted
+        '422': {$ref: '#/components/responses/Invalid'}
   /reports/classify:
     post:
       tags: [Reports]
@@ -1031,6 +1092,11 @@ components:
       in: path
       required: true
       schema: {type: integer}
+    DraftId:
+      name: id
+      in: path
+      required: true
+      schema: {type: integer}
   responses:
     Unauthorized:
       description: Missing or invalid token
@@ -1059,6 +1125,41 @@ components:
             details: {type: object}
     Role: {type: string, enum: [resident, verifier, authority, admin]}
     Status: {type: string, enum: [reported, verified, rejected, assigned, in_progress, resolved]}
+    CaptureDraft:
+      type: object
+      properties:
+        id: {type: integer}
+        capture_id: {type: string, format: uuid}
+        created_at: {type: string, format: date-time}
+        expires_at: {type: string, format: date-time}
+        captured_at: {type: string, format: date-time}
+        latitude: {type: number, nullable: true}
+        longitude: {type: number, nullable: true}
+        category:
+          type: object
+          nullable: true
+          properties:
+            id: {type: integer}
+            name: {type: string}
+        description: {type: string, nullable: true, maxLength: 500}
+        address: {type: string, nullable: true, maxLength: 255}
+        landmark: {type: string, nullable: true, maxLength: 120}
+    CaptureDraftPage:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: {$ref: '#/components/schemas/CaptureDraft'}
+    CaptureDraftSubmission:
+      type: object
+      properties:
+        category_id: {type: integer}
+        description: {type: string, maxLength: 500}
+        address: {type: string, maxLength: 255}
+        landmark: {type: string, maxLength: 120}
+        lat: {type: number, minimum: -90, maximum: 90}
+        lon: {type: number, minimum: -180, maximum: 180}
     RegisterRequest:
       type: object
       required: [name, email, password]

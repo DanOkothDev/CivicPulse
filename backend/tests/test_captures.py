@@ -10,7 +10,9 @@ from urllib.parse import urlparse
 import pytest
 
 from app.extensions import db
-from app.models import ClassificationFeedback, CapturePhoto, Report, ReportDraft, User
+from app.models import (
+    ClassificationFeedback, CapturePhoto, Report, ReportDraft, StatusEvent, User,
+)
 
 JPEG = b'\xff\xd8\xff\xe0' + b'capture-test-bytes'
 PNG = b'\x89PNG\r\n\x1a\n' + b'capture-test-png'
@@ -72,6 +74,158 @@ def test_upload_capture_and_retrieve_without_exposing_path(client, app, resident
         assert capture.captured_at.tzinfo is not None
         assert capture.captured_at == expected.astimezone(timezone.utc)
         assert not hasattr(capture, 'report_id')
+
+
+def test_capture_draft_is_visible_to_its_owner_until_expiry(client, app, resident_auth):
+    created = upload(client, resident_auth)
+    assert created.status_code == 201
+
+    response = client.get('/api/v1/captures/drafts', headers=resident_auth)
+    assert response.status_code == 200
+    assert len(response.json['items']) == 1
+    assert response.json['items'][0]['capture_id'] == created.json['capture_id']
+    assert response.json['items'][0]['expires_at']
+
+    draft_id = response.json['items'][0]['id']
+    assert client.get(
+        f'/api/v1/captures/drafts/{draft_id}', headers=resident_auth,
+    ).status_code == 200
+
+    with app.app_context():
+        draft = db.session.get(ReportDraft, draft_id)
+        from app.capture_service import get_resident_capture_draft
+        from app.errors import ApiError
+
+        draft.expires_at = datetime.now(timezone.utc)
+        with pytest.raises(ApiError):
+            get_resident_capture_draft(
+                draft.resident_id, draft_id, now=draft.expires_at,
+            )
+        db.session.commit()
+
+    assert client.get(
+        '/api/v1/captures/drafts', headers=resident_auth,
+    ).json['items'] == []
+    assert client.get(
+        f'/api/v1/captures/drafts/{draft_id}', headers=resident_auth,
+    ).status_code == 404
+
+
+def test_capture_draft_is_private_to_its_resident(client, token_for, resident_auth):
+    created = upload(client, resident_auth)
+    draft = client.get('/api/v1/captures/drafts', headers=resident_auth).json['items'][0]
+    other = {'Authorization': 'Bearer ' + token_for('resident')}
+
+    assert client.get(
+        f"/api/v1/captures/drafts/{draft['id']}", headers=other,
+    ).status_code == 404
+    assert client.get('/api/v1/captures/drafts', headers=other).json['items'] == []
+    assert client.get(
+        '/api/v1/captures/' + created.json['capture_id'], headers=other,
+    ).status_code == 404
+
+
+def test_expired_capture_draft_cannot_be_submitted(client, app, resident_auth):
+    upload(client, resident_auth)
+    with app.app_context():
+        draft = ReportDraft.query.one()
+        draft.expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+        draft_id = draft.id
+        db.session.commit()
+
+    response = client.post(
+        f'/api/v1/reports/drafts/{draft_id}/submit',
+        json={'category_id': 1, 'lat': 10, 'lon': 10},
+        headers=resident_auth,
+    )
+    assert response.status_code == 410
+    assert response.json['error']['code'] == 'draft_expired'
+    with app.app_context():
+        assert Report.query.count() == 0
+        assert db.session.get(ReportDraft, draft_id).status == 'expired'
+
+
+def test_submitting_capture_draft_uses_existing_report_workflow_and_is_idempotent(
+    client, app, resident_auth, monkeypatch,
+):
+    from app.api import reports as reports_api
+
+    monkeypatch.setattr(reports_api, 'enqueue', lambda *args, **kwargs: None)
+    created = upload(client, resident_auth)
+    with app.app_context():
+        capture = CapturePhoto.query.one()
+        capture_path = capture.photo_path
+        capture_file = Path(app.config['UPLOAD_FOLDER']) / capture_path
+        draft = ReportDraft.query.one()
+        draft_id = draft.id
+
+    payload = {
+        'category_id': 1,
+        'lat': 10.0,
+        'lon': 10.0,
+        'description': 'Camera draft report',
+        'address': 'Main Street',
+    }
+    response = client.post(
+        f'/api/v1/reports/drafts/{draft_id}/submit',
+        json=payload,
+        headers=resident_auth,
+    )
+    assert response.status_code == 201
+    assert response.json['description'] == payload['description']
+    assert response.json['address'] == payload['address']
+    assert client.get(urlparse(response.json['photo_url']).path).status_code == 200
+
+    retry = client.post(
+        f'/api/v1/reports/drafts/{draft_id}/submit',
+        json=payload,
+        headers=resident_auth,
+    )
+    assert retry.status_code == 200
+    assert retry.json['id'] == response.json['id']
+
+    with app.app_context():
+        capture = CapturePhoto.query.one()
+        draft = db.session.get(ReportDraft, draft_id)
+        report = db.session.get(Report, response.json['id'])
+        assert capture.photo_path == capture_path
+        assert capture_file.exists()
+        assert Path(app.config['UPLOAD_FOLDER'], report.photo_path).exists()
+        assert draft.status == 'submitted'
+        assert draft.report_id == report.id
+        assert Report.query.count() == 1
+        assert StatusEvent.query.filter_by(
+            report_id=report.id, status='reported',
+        ).count() == 1
+
+
+def test_expire_capture_drafts_cli_is_repeatable_and_retains_capture_photo(
+    client, app, resident_auth,
+):
+    created = upload(client, resident_auth)
+    with app.app_context():
+        capture = CapturePhoto.query.filter_by(
+            capture_uuid=created.json['capture_id'],
+        ).one()
+        capture_path = capture.photo_path
+        photo_file = Path(app.config['UPLOAD_FOLDER']) / capture_path
+        draft = ReportDraft.query.one()
+        draft.expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+        db.session.commit()
+
+    runner = app.test_cli_runner()
+    first = runner.invoke(args=['expire-capture-drafts'])
+    second = runner.invoke(args=['expire-capture-drafts'])
+    assert first.exit_code == 0
+    assert first.output.strip() == 'Expired 1 capture draft(s).'
+    assert second.exit_code == 0
+    assert second.output.strip() == 'Expired 0 capture draft(s).'
+
+    with app.app_context():
+        draft = ReportDraft.query.one()
+        assert draft.status == 'expired'
+        assert CapturePhoto.query.count() == 1
+        assert photo_file.exists()
 
 
 @pytest.mark.parametrize(
