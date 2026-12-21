@@ -1,3 +1,5 @@
+import type { UploadOptions, UploadResult } from 'expo-file-system';
+
 export type ApiUser = {
   id: number;
   name: string;
@@ -48,6 +50,12 @@ export type ReportSubmissionResponse = {
   [key: string]: unknown;
 };
 
+export type ReportCategory = {
+  id: number;
+  name: string;
+  icon: string | null;
+};
+
 export class ApiError extends Error {
   readonly status: number;
   readonly code: string;
@@ -72,18 +80,23 @@ type RequestOptions = {
   expectedStatuses?: readonly number[];
 };
 
-type ReactNativePhotoPart = {
-  uri: string;
-  name: string;
-  type: string;
-};
+type NativeUploadOptions = Omit<UploadOptions, 'uploadType'> & { uploadType: 'MULTIPART' };
+type NativeUploadAdapter = (
+  uri: string,
+  url: string,
+  options: NativeUploadOptions,
+) => Promise<UploadResult>;
 
-type ReactNativeFormData = FormData & {
-  append(name: string, value: ReactNativePhotoPart): void;
-};
-
-function createReactNativeFormData(): ReactNativeFormData {
-  return new FormData() as ReactNativeFormData;
+async function uploadWithExpoFile(
+  uri: string,
+  url: string,
+  options: NativeUploadOptions,
+): Promise<UploadResult> {
+  const { File, UploadType } = await import('expo-file-system');
+  return new File(uri).upload(url, {
+    ...options,
+    uploadType: UploadType.MULTIPART,
+  });
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -204,6 +217,38 @@ function validateUploadResponse(value: unknown): CaptureUploadResponse {
   };
 }
 
+function parseNativeUploadResponse(result: UploadResult): unknown {
+  let data: unknown = null;
+  let invalidJson = false;
+  try {
+    data = JSON.parse(result.body);
+  } catch {
+    invalidJson = true;
+  }
+
+  if (result.status < 200 || result.status >= 300) {
+    const error = isRecord(data) && isRecord(data.error) ? data.error : null;
+    throw new ApiError(
+      typeof error?.message === 'string' ? error.message : 'CivicPulse could not complete the request.',
+      result.status,
+      typeof error?.code === 'string' ? error.code : 'request_failed',
+    );
+  }
+
+  if (result.status !== 200 && result.status !== 201) {
+    throw new ApiError(
+      'CivicPulse returned an unexpected response status.',
+      result.status,
+      'unexpected_status',
+    );
+  }
+
+  if (invalidJson || data === null) {
+    throw new ApiError('CivicPulse returned an empty response.', result.status, 'invalid_response');
+  }
+  return data;
+}
+
 function validateReportSubmissionInput(input: ReportSubmissionInput): void {
   if (!isRecord(input)) throw validationError('The report submission payload is invalid.');
   if (!isPositiveSafeInteger(input.category_id)) {
@@ -244,10 +289,30 @@ function validateReportSubmissionResponse(value: unknown): ReportSubmissionRespo
   };
 }
 
+function validateReportCategories(value: unknown): ReportCategory[] {
+  if (!Array.isArray(value)) {
+    throw new ApiError('CivicPulse returned an invalid category list.', 200, 'invalid_response');
+  }
+  return value.map((category) => {
+    if (!isRecord(category)
+      || !isPositiveSafeInteger(category.id)
+      || typeof category.name !== 'string'
+      || category.name.trim().length === 0
+      || (category.icon !== null && typeof category.icon !== 'string')) {
+      throw new ApiError('CivicPulse returned an invalid category list.', 200, 'invalid_response');
+    }
+    return {
+      id: category.id,
+      name: category.name,
+      icon: category.icon,
+    };
+  });
+}
+
 export function createApiClient(
   configuredBaseUrl: string | undefined,
   fetcher: typeof fetch = fetch,
-  formDataFactory: () => ReactNativeFormData = createReactNativeFormData,
+  nativeUpload: NativeUploadAdapter = uploadWithExpoFile,
 ) {
   async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
     const url = `${normalizeApiBaseUrl(configuredBaseUrl)}${path}`;
@@ -323,33 +388,58 @@ export function createApiClient(
         return request('/auth/me', { token });
       },
     },
+    categories: {
+      async list(): Promise<ReportCategory[]> {
+        return validateReportCategories(await request<unknown>('/categories'));
+      },
+    },
     captures: {
       async uploadCapture(
         token: string,
         capture: CaptureUploadInput,
       ): Promise<CaptureUploadResponse> {
         const photo = validateUploadInput(capture);
-        const body = formDataFactory();
-        body.append('capture_id', capture.captureId);
-        body.append('captured_at', capture.capturedAt);
+        const parameters: Record<string, string> = {
+          capture_id: capture.captureId,
+          captured_at: capture.capturedAt,
+        };
         if (capture.latitude !== null && capture.longitude !== null) {
-          body.append('latitude', String(capture.latitude));
-          body.append('longitude', String(capture.longitude));
+          parameters.latitude = String(capture.latitude);
+          parameters.longitude = String(capture.longitude);
         }
-        if (capture.accuracy !== null) body.append('accuracy', String(capture.accuracy));
-        body.append('photo', {
-          uri: capture.photoUri,
-          name: photo.name,
-          type: photo.type,
-        });
+        if (capture.accuracy !== null) parameters.accuracy = String(capture.accuracy);
 
-        const response = await request<unknown>('/captures', {
-          method: 'POST',
-          token,
-          body,
-          timeoutMs: 120_000,
-          expectedStatuses: [200, 201],
-        });
+        const url = `${normalizeApiBaseUrl(configuredBaseUrl)}/captures`;
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 120_000);
+        let uploadResult: UploadResult;
+        try {
+          uploadResult = await nativeUpload(capture.photoUri, url, {
+            httpMethod: 'POST',
+            uploadType: 'MULTIPART',
+            fieldName: 'photo',
+            mimeType: photo.type,
+            headers: {
+              Accept: 'application/json',
+              Authorization: `Bearer ${token}`,
+            },
+            parameters,
+            signal: controller.signal,
+          });
+        } catch {
+          if (controller.signal.aborted) {
+            throw new ApiError('The CivicPulse request timed out. It is safe to retry.', 0, 'timeout');
+          }
+          throw new ApiError(
+            'Could not connect to CivicPulse. Check your internet connection and try again.',
+            0,
+            'network_error',
+          );
+        } finally {
+          clearTimeout(timeout);
+        }
+
+        const response = parseNativeUploadResponse(uploadResult);
         const validated = validateUploadResponse(response);
         if (validated.capture_id !== capture.captureId) {
           throw new ApiError(

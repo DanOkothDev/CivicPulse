@@ -58,6 +58,11 @@ function isAuthenticationFailure(error: unknown): boolean {
 export class AuthService {
   private readonly api: AuthApi;
   private readonly tokenStorage: SecureTokenStorage;
+  private operationGeneration = 0;
+  private refreshGeneration = 0;
+  private sessionGeneration = 0;
+  private currentSession: AuthSession | null = null;
+  private tokenStorageQueue: Promise<void> = Promise.resolve();
 
   constructor(
     api: AuthApi,
@@ -68,47 +73,165 @@ export class AuthService {
   }
 
   async signIn(email: string, password: string): Promise<AuthSession> {
+    const generation = ++this.operationGeneration;
     const response = await this.api.login(email.trim().toLowerCase(), password);
+    this.throwIfSuperseded(generation);
     if (!response || typeof response.token !== 'string' || response.token.length === 0) {
       throw new AuthSessionError('invalid_session', 'CivicPulse returned an invalid sign-in response.');
     }
 
     const loginUser = requireResident(response.user);
-    const currentUser = requireResident(await this.api.getCurrentUser(response.token));
+    const responseUser = await this.api.getCurrentUser(response.token);
+    this.throwIfSuperseded(generation);
+    const currentUser = requireResident(responseUser);
     if (loginUser.id !== currentUser.id) {
       throw new AuthSessionError('invalid_session', 'The CivicPulse account changed during sign-in.');
     }
 
-    await this.tokenStorage.set(response.token);
-    return { token: response.token, user: currentUser };
+    const persisted = await this.runTokenStorage(async () => {
+      if (!this.isCurrentOperation(generation)) return false;
+      await this.tokenStorage.set(response.token);
+      return true;
+    });
+    if (!persisted || !this.isCurrentOperation(generation)) this.throwIfSuperseded(generation);
+
+    const session = { token: response.token, user: currentUser };
+    this.recordSession(session, generation);
+    return session;
   }
 
   async restoreSession(): Promise<AuthSession | null> {
-    const token = await this.tokenStorage.get();
-    if (!token) return null;
-    return this.validateStoredSession(token);
+    const generation = ++this.operationGeneration;
+    const token = await this.runTokenStorage(async () => {
+      if (!this.isCurrentOperation(generation)) return null;
+      return this.tokenStorage.get();
+    });
+    if (!this.isCurrentOperation(generation)) return this.getCurrentSessionForLatestOperation();
+    if (!token) {
+      this.recordSession(null, generation);
+      return null;
+    }
+
+    const session = await this.validateStoredSession(token, generation);
+    return session ?? this.getCurrentSessionForLatestOperation();
   }
 
   async refreshSession(token: string): Promise<AuthSession> {
-    return this.validateStoredSession(token);
+    const generation = this.operationGeneration;
+    if (!this.isCurrentSession(token, generation)) throw this.supersededOperationError();
+
+    const refreshGeneration = ++this.refreshGeneration;
+    const session = await this.validateStoredSession(token, generation, true, refreshGeneration);
+    if (!session) {
+      throw this.supersededOperationError();
+    }
+    return session;
   }
 
   async signOut(): Promise<void> {
-    await this.tokenStorage.remove();
+    const generation = ++this.operationGeneration;
+    const previousSession = this.currentSession;
+    this.recordSession(null, generation);
+    try {
+      await this.runTokenStorage(async () => {
+        if (this.isCurrentOperation(generation)) await this.tokenStorage.remove();
+      });
+    } catch (error) {
+      if (this.isCurrentOperation(generation)) this.recordSession(previousSession, generation);
+      throw error;
+    }
   }
 
-  private async validateStoredSession(token: string): Promise<AuthSession> {
+  private async validateStoredSession(
+    token: string,
+    generation: number,
+    requireCurrentSession = false,
+    refreshGeneration?: number,
+  ): Promise<AuthSession | null> {
+    const ownsValidation = () => (
+      this.isCurrentOperation(generation)
+      && (!requireCurrentSession || this.isCurrentSession(token, generation))
+      && (refreshGeneration === undefined || this.refreshGeneration === refreshGeneration)
+    );
     try {
-      const user = requireResident(await this.api.getCurrentUser(token));
-      return { token, user };
+      const responseUser = await this.api.getCurrentUser(token);
+      if (!ownsValidation()) return null;
+      const user = requireResident(responseUser);
+      const session = { token, user };
+      this.recordSession(session, generation);
+      return session;
     } catch (error) {
+      if (!ownsValidation()) return null;
       if (!isAuthenticationFailure(error)) throw error;
 
-      await this.tokenStorage.remove();
+      const removed = await this.removeStoredTokenIfCurrent(
+        token,
+        generation,
+        requireCurrentSession,
+        refreshGeneration,
+      );
+      if (!ownsValidation()) return null;
+      if (removed) this.recordSession(null, generation);
       throw new AuthSessionError(
         'session_invalid',
         'Your CivicPulse session expired or is no longer valid. Please sign in again.',
       );
     }
+  }
+
+  private async removeStoredTokenIfCurrent(
+    token: string,
+    generation: number,
+    requireCurrentSession = false,
+    refreshGeneration?: number,
+  ): Promise<boolean> {
+    const ownsValidation = () => (
+      this.isCurrentOperation(generation)
+      && (!requireCurrentSession || this.isCurrentSession(token, generation))
+      && (refreshGeneration === undefined || this.refreshGeneration === refreshGeneration)
+    );
+    return this.runTokenStorage(async () => {
+      if (!ownsValidation()) return false;
+      const storedToken = await this.tokenStorage.get();
+      if (!ownsValidation() || storedToken !== token) return false;
+      await this.tokenStorage.remove();
+      return true;
+    });
+  }
+
+  private runTokenStorage<T>(operation: () => Promise<T>): Promise<T> {
+    const result = this.tokenStorageQueue.then(operation);
+    this.tokenStorageQueue = result.then(() => undefined, () => undefined);
+    return result;
+  }
+
+  private isCurrentOperation(generation: number): boolean {
+    return this.operationGeneration === generation;
+  }
+
+  private throwIfSuperseded(generation: number): void {
+    if (this.isCurrentOperation(generation)) return;
+    throw this.supersededOperationError();
+  }
+
+  private supersededOperationError(): AuthSessionError {
+    return new AuthSessionError(
+      'operation_superseded',
+      'This authentication operation was superseded by a newer request.',
+    );
+  }
+
+  private isCurrentSession(token: string, generation: number): boolean {
+    return this.isCurrentOperation(generation)
+      && this.currentSession?.token === token;
+  }
+
+  private recordSession(session: AuthSession | null, generation: number): void {
+    this.currentSession = session;
+    this.sessionGeneration = generation;
+  }
+
+  private getCurrentSessionForLatestOperation(): AuthSession | null {
+    return this.sessionGeneration === this.operationGeneration ? this.currentSession : null;
   }
 }

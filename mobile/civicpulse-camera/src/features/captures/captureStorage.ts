@@ -10,6 +10,7 @@ import {
   claimPendingCaptureRow,
   ensureCaptureSyncSchema,
   markCaptureFailedRow,
+  markCaptureSubmittedRow,
   markCaptureUploadedRow,
   recoverStaleUploadRows,
   returnCaptureToPendingRow,
@@ -28,6 +29,8 @@ export type StoredCapture = Omit<CaptureMetadata, 'photoUri'> & {
   lastSyncError: string | null;
   draftId: number | null;
   draftExpiresAt: string | null;
+  reportId: number | null;
+  reportStatus: string | null;
 };
 
 export type CaptureSyncSummary = {
@@ -68,7 +71,9 @@ function initialize(): Promise<SQLite.SQLiteDatabase> {
             upload_started_at TEXT,
             last_sync_error TEXT,
             draft_id INTEGER,
-            draft_expires_at TEXT
+            draft_expires_at TEXT,
+            report_id INTEGER,
+            report_status TEXT
           );
           CREATE INDEX IF NOT EXISTS captures_sync_status_idx
             ON captures(sync_status);
@@ -165,6 +170,23 @@ export async function markCaptureUploaded(
   );
 }
 
+export async function markCaptureSubmitted(
+  captureId: string,
+  accountUserId: number,
+  draftId: number,
+  reportId: number,
+  reportStatus: string,
+): Promise<boolean> {
+  return markCaptureSubmittedRow(
+    await initialize(),
+    captureId,
+    accountUserId,
+    draftId,
+    reportId,
+    reportStatus,
+  );
+}
+
 export async function returnCaptureToPending(
   captureId: string,
   accountUserId: number,
@@ -230,7 +252,7 @@ export async function getStoredCapture(
     `SELECT capture_id, captured_at, latitude, longitude, accuracy,
             location_status, photo_uri, sync_status, account_user_id,
             upload_attempt_count, upload_started_at, last_sync_error,
-            draft_id, draft_expires_at
+            draft_id, draft_expires_at, report_id, report_status
      FROM captures WHERE capture_id = ? AND ${ownerFilter.clause}`,
     captureId,
     ...ownerFilter.parameters,
@@ -250,7 +272,7 @@ export async function getStoredCaptures(
     `SELECT capture_id, captured_at, latitude, longitude, accuracy,
             location_status, photo_uri, sync_status, account_user_id,
             upload_attempt_count, upload_started_at, last_sync_error,
-            draft_id, draft_expires_at
+            draft_id, draft_expires_at, report_id, report_status
      FROM captures
      WHERE ${ownerFilter.clause}
      ORDER BY captured_at DESC`,
@@ -258,6 +280,40 @@ export async function getStoredCaptures(
   );
 
   return rows.map(mapCaptureRow);
+}
+
+export async function deleteCapturePhotoAfterSubmission(
+  captureId: string,
+  accountUserId: number,
+  reportId: number,
+): Promise<boolean> {
+  if (!Number.isSafeInteger(accountUserId) || accountUserId < 1) {
+    throw new Error('The authenticated account ID is invalid.');
+  }
+  if (!Number.isSafeInteger(reportId) || reportId < 1) {
+    throw new Error('The report ID is invalid.');
+  }
+
+  const database = await initialize();
+  const row = await database.getFirstAsync<{ photo_uri: string }>(
+    `SELECT photo_uri FROM captures
+     WHERE capture_id = ? AND account_user_id = ? AND sync_status = 'uploaded'
+       AND report_id = ? AND report_status IS NOT NULL`,
+    captureId,
+    accountUserId,
+    reportId,
+  );
+  if (!row) return false;
+
+  const directory = new Directory(Paths.document, CAPTURE_DIRECTORY_NAME);
+  const photo = ['.jpg', '.jpeg', '.png']
+    .map((extension) => new File(directory, `${captureId}${extension}`))
+    .find((candidate) => candidate.uri === row.photo_uri);
+  if (!photo) {
+    throw new Error('The stored capture photo path is invalid; the photo was preserved.');
+  }
+  if (photo.exists) photo.delete();
+  return true;
 }
 
 function mapCaptureRow(row: CaptureDatabaseRow): StoredCapture {
@@ -276,6 +332,8 @@ function mapCaptureRow(row: CaptureDatabaseRow): StoredCapture {
     lastSyncError: row.last_sync_error,
     draftId: row.draft_id,
     draftExpiresAt: row.draft_expires_at,
+    reportId: row.report_id,
+    reportStatus: row.report_status,
   };
 }
 
@@ -373,6 +431,8 @@ async function insertCaptureMetadata(
     lastSyncError: null,
     draftId: null,
     draftExpiresAt: null,
+    reportId: null,
+    reportStatus: null,
   };
 
   try {
@@ -382,8 +442,8 @@ async function insertCaptureMetadata(
            capture_id, captured_at, latitude, longitude, accuracy,
            location_status, photo_uri, sync_status, account_user_id,
            upload_attempt_count, upload_started_at, last_sync_error,
-           draft_id, draft_expires_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, 0, NULL, NULL, NULL, NULL)`,
+           draft_id, draft_expires_at, report_id, report_status
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, 0, NULL, NULL, NULL, NULL, NULL, NULL)`,
         stored.captureId,
         stored.capturedAt,
         stored.latitude,
