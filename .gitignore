@@ -16,3 +16,6 @@ backend/civicpulse_pre_community_migration_20261127_133410.dump
 *.zip
 /CivicPulse-Deployment
 /CivicPulse Docs
+
+# Local pytest temporary directories
+/.pytest_tmp/

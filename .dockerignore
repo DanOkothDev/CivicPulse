@@ -8,3 +8,8 @@
 **/.env
 frontend/
 ml/datasets/
+
+# Pytest caches and temporary test directories
+**/.pytest_cache/
+**/.pytest_tmp/
+**/*pytest_tmp*/

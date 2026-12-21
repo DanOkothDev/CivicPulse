@@ -364,6 +364,70 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ReportPage'}
+  /captures:
+    post:
+      tags: [Captures]
+      summary: Upload a private resident camera capture
+      description: |
+        Capture UUIDs are idempotent per resident. A new capture creates one private
+        reviewable draft; retries return the existing capture and draft metadata.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [capture_id, captured_at, photo]
+              properties:
+                capture_id: {type: string, format: uuid}
+                captured_at: {type: string, format: date-time}
+                latitude: {type: number, minimum: -90, maximum: 90}
+                longitude: {type: number, minimum: -180, maximum: 180}
+                accuracy: {type: number, minimum: 0}
+                photo: {type: string, format: binary, description: JPEG or PNG image}
+      responses:
+        '201':
+          description: A new capture and private draft were created
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Capture'}
+        '200':
+          description: The existing capture and draft returned for this resident and UUID
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Capture'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '422': {$ref: '#/components/responses/Invalid'}
+    get:
+      tags: [Captures]
+      summary: List the current resident's private camera captures
+      responses:
+        '200':
+          description: Captures belonging to the authenticated resident
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CapturePage'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+  /captures/{capture_uuid}:
+    parameters:
+      - name: capture_uuid
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+    get:
+      tags: [Captures]
+      summary: Get a private capture owned by the current resident
+      responses:
+        '200':
+          description: The capture and associated draft metadata
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Capture'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
   /captures/drafts:
     get:
       tags: [Captures]
@@ -1125,6 +1189,25 @@ components:
             details: {type: object}
     Role: {type: string, enum: [resident, verifier, authority, admin]}
     Status: {type: string, enum: [reported, verified, rejected, assigned, in_progress, resolved]}
+    Capture:
+      type: object
+      required: [capture_id, captured_at, latitude, longitude, accuracy, created_at, draft_id, draft_expires_at]
+      properties:
+        capture_id: {type: string, format: uuid}
+        captured_at: {type: string, format: date-time}
+        latitude: {type: number, nullable: true}
+        longitude: {type: number, nullable: true}
+        accuracy: {type: number, nullable: true}
+        created_at: {type: string, format: date-time}
+        draft_id: {type: integer, nullable: true, description: Null only for legacy captures without an associated draft}
+        draft_expires_at: {type: string, format: date-time, nullable: true, description: Null only for legacy captures without an associated draft}
+    CapturePage:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: {$ref: '#/components/schemas/Capture'}
     CaptureDraft:
       type: object
       properties:

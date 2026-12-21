@@ -60,6 +60,13 @@ def _timestamp(value):
 
 def serialize_capture(capture):
     """Public capture representation; never return the private storage path."""
+    draft = capture.draft
+    draft_expires_at = draft.expires_at if draft is not None else None
+    if draft_expires_at is not None:
+        if draft_expires_at.tzinfo is None:
+            draft_expires_at = draft_expires_at.replace(tzinfo=timezone.utc)
+        else:
+            draft_expires_at = draft_expires_at.astimezone(timezone.utc)
     return {
         'capture_id': capture.capture_uuid,
         'captured_at': capture.captured_at.isoformat(),
@@ -67,6 +74,8 @@ def serialize_capture(capture):
         'longitude': capture.longitude,
         'accuracy': capture.accuracy,
         'created_at': capture.created_at.isoformat(),
+        'draft_id': draft.id if draft is not None else None,
+        'draft_expires_at': draft_expires_at.isoformat() if draft_expires_at else None,
     }
 
 

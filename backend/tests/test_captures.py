@@ -59,13 +59,31 @@ def test_upload_capture_and_retrieve_without_exposing_path(client, app, resident
     response = upload(client, resident_auth)
     assert response.status_code == 201
     assert response.json['capture_id']
+    assert response.json['draft_id'] > 0
+    assert response.json['draft_expires_at']
     assert 'photo_path' not in response.json
     assert client.get('/api/v1/captures/' + response.json['capture_id'], headers=resident_auth).json == response.json
+    capture_list = client.get('/api/v1/captures', headers=resident_auth)
+    assert capture_list.status_code == 200
+    listed_capture = capture_list.json['items'][0]
+    assert listed_capture['draft_id'] == response.json['draft_id']
+    assert listed_capture['draft_expires_at'] == response.json['draft_expires_at']
     with app.app_context():
         capture = CapturePhoto.query.one()
         assert capture.resident_id
         assert capture.photo_path.startswith('captures/')
         draft = ReportDraft.query.one()
+        assert response.json['draft_id'] == draft.id
+        response_expiry = datetime.fromisoformat(response.json['draft_expires_at'])
+        assert response_expiry.tzinfo is not None
+        created_at = draft.created_at
+        if created_at.tzinfo is None:
+            created_at = created_at.replace(tzinfo=timezone.utc)
+        else:
+            created_at = created_at.astimezone(timezone.utc)
+        assert abs((
+            response_expiry - created_at - timedelta(hours=48)
+        ).total_seconds()) <= 1
         assert draft.capture_id == capture.id
         assert draft.resident_id == capture.resident_id
         assert draft.status == 'reviewable'
@@ -592,9 +610,18 @@ def test_duplicate_capture_retry_returns_existing_and_stores_once(client, app, r
     second = upload(client, resident_auth, capture_id=capture_uuid)
     assert first.status_code == 201 and second.status_code == 200
     assert second.json == first.json
+    assert second.json['draft_id'] > 0
+    assert second.json['draft_expires_at'] == first.json['draft_expires_at']
     with app.app_context():
         assert CapturePhoto.query.count() == 1
-        assert ReportDraft.query.count() == 1
+        draft = ReportDraft.query.one()
+        assert draft.id == second.json['draft_id']
+        stored_expiry = draft.expires_at
+        if stored_expiry.tzinfo is None:
+            stored_expiry = stored_expiry.replace(tzinfo=timezone.utc)
+        else:
+            stored_expiry = stored_expiry.astimezone(timezone.utc)
+        assert datetime.fromisoformat(second.json['draft_expires_at']) == stored_expiry
         assert len(list(__import__('pathlib').Path(app.config['UPLOAD_FOLDER']).rglob('*.jpg'))) == 1
 
 
@@ -610,11 +637,14 @@ def test_duplicate_capture_retry_repairs_missing_draft(client, app, resident_aut
 
     second = upload(client, resident_auth, capture_id=capture_uuid)
     assert second.status_code == 200
-    assert second.json == first.json
+    assert second.json['capture_id'] == first.json['capture_id']
+    assert second.json['draft_id'] > 0
+    assert second.json['draft_expires_at'] == first.json['draft_expires_at']
 
     with app.app_context():
         capture = CapturePhoto.query.filter_by(capture_uuid=capture_uuid).one()
         draft = ReportDraft.query.filter_by(capture_id=capture.id).one()
+        assert second.json['draft_id'] == draft.id
         assert draft.resident_id == capture.resident_id
         assert draft.status == 'reviewable'
         assert draft.expires_at - capture.created_at == timedelta(hours=48)
