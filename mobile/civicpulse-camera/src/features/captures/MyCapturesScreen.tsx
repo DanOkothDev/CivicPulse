@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Image,
@@ -13,35 +13,89 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import { colors } from '../../theme/colors';
 import { getStoredCaptures, type StoredCapture } from './captureStorage';
+import { isCaptureVisibleToAccount } from './captureOwnership';
 
-type MyCapturesScreenProps = { onBack: () => void };
+type MyCapturesScreenProps = {
+  onBack: () => void;
+  accountUserId: number | null;
+  syncRevision: number;
+  onRetryCapture: (captureId: string) => Promise<void>;
+};
 
-export default function MyCapturesScreen({ onBack }: MyCapturesScreenProps) {
+export default function MyCapturesScreen({
+  onBack,
+  accountUserId,
+  syncRevision,
+  onRetryCapture,
+}: MyCapturesScreenProps) {
   const [captures, setCaptures] = useState<StoredCapture[]>([]);
   const [selectedCapture, setSelectedCapture] = useState<StoredCapture | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
+  const [retryError, setRetryError] = useState('');
+  const [retryingCaptureId, setRetryingCaptureId] = useState<string | null>(null);
   const [unavailableImages, setUnavailableImages] = useState<Set<string>>(() => new Set());
+  const lastAccountUserId = useRef(accountUserId);
   const { width } = useWindowDimensions();
   const contentWidth = Math.min(width, 600);
   const columns = contentWidth >= 500 ? 4 : 3;
   const gap = 8;
   const tileSize = (contentWidth - 32 - gap * (columns - 1)) / columns;
+  const visibleCaptures = captures.filter((capture) => (
+    isCaptureVisibleToAccount(capture.accountUserId, accountUserId)
+  ));
+  const visibleSelectedCapture = selectedCapture
+    && isCaptureVisibleToAccount(selectedCapture.accountUserId, accountUserId)
+    ? selectedCapture
+    : null;
 
-  async function loadCaptures() {
+  async function loadCaptures(
+    forAccountUserId: number | null,
+    isActive: () => boolean = () => true,
+  ) {
     setLoading(true);
     setLoadError('');
     try {
-      setCaptures(await getStoredCaptures());
-      setUnavailableImages(new Set());
+      const savedCaptures = await getStoredCaptures(forAccountUserId);
+      if (isActive()) {
+        setCaptures(savedCaptures);
+        setSelectedCapture((current) => current
+          ? savedCaptures.find((capture) => capture.captureId === current.captureId) ?? null
+          : null);
+        setUnavailableImages(new Set());
+      }
     } catch {
-      setLoadError('Your saved captures could not be loaded. Check your device storage and try again.');
+      if (isActive()) {
+        setCaptures([]);
+        setLoadError('Your saved captures could not be loaded. Check your device storage and try again.');
+      }
     } finally {
-      setLoading(false);
+      if (isActive()) setLoading(false);
     }
   }
 
-  useEffect(() => { void loadCaptures(); }, []);
+  useEffect(() => {
+    if (lastAccountUserId.current !== accountUserId) {
+      lastAccountUserId.current = accountUserId;
+      setSelectedCapture(null);
+      setCaptures([]);
+    }
+    let active = true;
+    void loadCaptures(accountUserId, () => active);
+    return () => { active = false; };
+  }, [accountUserId, syncRevision]);
+
+  async function retryCapture(captureId: string) {
+    setRetryingCaptureId(captureId);
+    setRetryError('');
+    try {
+      await onRetryCapture(captureId);
+    } catch (error) {
+      setRetryError(error instanceof Error ? error.message : 'This capture could not be retried.');
+    } finally {
+      setRetryingCaptureId(null);
+    }
+  }
 
   function markImageUnavailable(captureId: string) {
     setUnavailableImages((current) => new Set(current).add(captureId));
@@ -72,26 +126,58 @@ export default function MyCapturesScreen({ onBack }: MyCapturesScreenProps) {
     <SafeAreaView style={styles.safeArea}>
       <View style={[styles.content, { width: contentWidth }]}>
         <View style={styles.header}>
-          <Pressable onPress={selectedCapture ? () => setSelectedCapture(null) : onBack} style={styles.backButton} accessibilityRole="button" accessibilityLabel={selectedCapture ? 'Back to captures' : 'Back to camera'}>
+          <Pressable onPress={visibleSelectedCapture ? () => setSelectedCapture(null) : onBack} style={styles.backButton} accessibilityRole="button" accessibilityLabel={visibleSelectedCapture ? 'Back to captures' : 'Back to camera'}>
             <Ionicons name="arrow-back" size={23} color={colors.primaryDark} />
           </Pressable>
           <View style={styles.headerCopy}>
-            <Text style={styles.title}>{selectedCapture ? 'Capture details' : 'My Captures'}</Text>
-            {!selectedCapture && <Text style={styles.subtitle}>{captures.length} {captures.length === 1 ? 'capture' : 'captures'} saved on this device</Text>}
+            <Text style={styles.title}>{visibleSelectedCapture ? 'Capture details' : 'My Captures'}</Text>
+            {!visibleSelectedCapture && <Text style={styles.subtitle}>{visibleCaptures.length} {visibleCaptures.length === 1 ? 'capture' : 'captures'} saved on this device</Text>}
           </View>
         </View>
 
-        {selectedCapture ? (
+        {visibleSelectedCapture ? (
           <ScrollView contentContainerStyle={styles.detailContent}>
-            {renderPhoto(selectedCapture, contentWidth - 32, true)}
-            <Text style={styles.detailDate}>{new Date(selectedCapture.capturedAt).toLocaleString()}</Text>
+            {renderPhoto(visibleSelectedCapture, contentWidth - 32, true)}
+            <Text style={styles.detailDate}>{new Date(visibleSelectedCapture.capturedAt).toLocaleString()}</Text>
             <View style={styles.detailsCard}>
-              <DetailRow label="Location status" value={selectedCapture.locationStatus === 'available' ? 'Available' : 'Unavailable'} />
-              {selectedCapture.latitude !== null && selectedCapture.longitude !== null && (
-                <DetailRow label="Coordinates" value={`${selectedCapture.latitude.toFixed(6)}, ${selectedCapture.longitude.toFixed(6)}`} />
+              <DetailRow label="Location status" value={visibleSelectedCapture.locationStatus === 'available' ? 'Available' : 'Unavailable'} />
+              {visibleSelectedCapture.latitude !== null && visibleSelectedCapture.longitude !== null && (
+                <DetailRow label="Coordinates" value={`${visibleSelectedCapture.latitude.toFixed(6)}, ${visibleSelectedCapture.longitude.toFixed(6)}`} />
               )}
-              {selectedCapture.accuracy !== null && <DetailRow label="Location accuracy" value={`±${Math.round(selectedCapture.accuracy)} m`} />}
-              <DetailRow label="Sync status" value={selectedCapture.syncStatus === 'pending' ? 'Pending' : 'Saved locally'} last />
+              {visibleSelectedCapture.accuracy !== null && <DetailRow label="Location accuracy" value={`±${Math.round(visibleSelectedCapture.accuracy)} m`} />}
+              <DetailRow
+                label="Account"
+                value={visibleSelectedCapture.accountUserId === null
+                  ? 'Unbound capture saved offline'
+                  : 'Bound to your resident account'}
+              />
+              <DetailRow
+                label="Sync status"
+                value={syncStatusLabel(visibleSelectedCapture.syncStatus)}
+                last={!visibleSelectedCapture.lastSyncError && visibleSelectedCapture.syncStatus !== 'failed'}
+              />
+              {visibleSelectedCapture.lastSyncError ? (
+                <Text accessibilityLiveRegion="polite" style={styles.syncError}>
+                  {visibleSelectedCapture.lastSyncError}
+                </Text>
+              ) : null}
+              {retryError ? (
+                <Text accessibilityLiveRegion="polite" style={styles.syncError}>
+                  {retryError}
+                </Text>
+              ) : null}
+              {visibleSelectedCapture.syncStatus === 'failed' && accountUserId !== null ? (
+                <Pressable
+                  onPress={() => void retryCapture(visibleSelectedCapture.captureId)}
+                  disabled={retryingCaptureId === visibleSelectedCapture.captureId}
+                  style={[styles.retryButton, { marginVertical: 12, opacity: retryingCaptureId === visibleSelectedCapture.captureId ? 0.6 : 1 }]}
+                  accessibilityRole="button"
+                >
+                  {retryingCaptureId === visibleSelectedCapture.captureId
+                    ? <ActivityIndicator color="#FFFFFF" />
+                    : <Text style={styles.retryText}>Retry upload</Text>}
+                </Pressable>
+              ) : null}
             </View>
           </ScrollView>
         ) : loading ? (
@@ -103,11 +189,11 @@ export default function MyCapturesScreen({ onBack }: MyCapturesScreenProps) {
           <View style={styles.stateContainer}>
             <Ionicons name="alert-circle-outline" size={42} color="#A52B36" />
             <Text style={styles.stateText}>{loadError}</Text>
-            <Pressable onPress={() => void loadCaptures()} style={styles.retryButton} accessibilityRole="button">
+            <Pressable onPress={() => void loadCaptures(accountUserId)} style={styles.retryButton} accessibilityRole="button">
               <Text style={styles.retryText}>Try again</Text>
             </Pressable>
           </View>
-        ) : captures.length === 0 ? (
+        ) : visibleCaptures.length === 0 ? (
           <View style={styles.stateContainer}>
             <Ionicons name="images-outline" size={54} color={colors.primary} />
             <Text style={styles.emptyTitle}>No captures yet</Text>
@@ -115,9 +201,16 @@ export default function MyCapturesScreen({ onBack }: MyCapturesScreenProps) {
           </View>
         ) : (
           <ScrollView contentContainerStyle={styles.grid}>
-            {captures.map((capture) => (
-              <Pressable key={capture.captureId} onPress={() => setSelectedCapture(capture)} accessibilityRole="button" accessibilityLabel={`View capture from ${new Date(capture.capturedAt).toLocaleString()}`}>
-                {renderPhoto(capture, tileSize)}
+            {visibleCaptures.map((capture) => (
+              <Pressable key={capture.captureId} onPress={() => setSelectedCapture(capture)} accessibilityRole="button" accessibilityLabel={`View ${syncStatusLabel(capture.syncStatus)} capture from ${new Date(capture.capturedAt).toLocaleString()}`}>
+                <View style={{ width: tileSize, height: tileSize }}>
+                  {renderPhoto(capture, tileSize)}
+                  {capture.syncStatus === 'failed' ? (
+                    <View style={styles.failedBadge}>
+                      <Text style={styles.failedBadgeText}>Retry needed</Text>
+                    </View>
+                  ) : null}
+                </View>
               </Pressable>
             ))}
           </ScrollView>
@@ -125,6 +218,15 @@ export default function MyCapturesScreen({ onBack }: MyCapturesScreenProps) {
       </View>
     </SafeAreaView>
   );
+}
+
+function syncStatusLabel(status: StoredCapture['syncStatus']): string {
+  switch (status) {
+    case 'pending': return 'Waiting to upload';
+    case 'uploading': return 'Uploading';
+    case 'uploaded': return 'Uploaded to CivicPulse';
+    case 'failed': return 'Needs attention';
+  }
 }
 
 function DetailRow({ label, value, last = false }: { label: string; value: string; last?: boolean }) {
@@ -153,6 +255,9 @@ const styles = StyleSheet.create({
   emptyTitle: { color: colors.text, fontSize: 18, fontWeight: '800' },
   retryButton: { paddingHorizontal: 20, paddingVertical: 11, borderRadius: 12, backgroundColor: colors.primary, marginTop: 3 },
   retryText: { color: '#FFFFFF', fontSize: 14, fontWeight: '700' },
+  syncError: { paddingVertical: 10, color: '#A52B36', fontSize: 13, lineHeight: 19 },
+  failedBadge: { position: 'absolute', top: 5, right: 5, borderRadius: 6, paddingHorizontal: 6, paddingVertical: 3, backgroundColor: '#A52B36' },
+  failedBadgeText: { color: '#FFFFFF', fontSize: 9, fontWeight: '700' },
   detailContent: { padding: 16, paddingBottom: 28 },
   detailImage: { height: 360, backgroundColor: '#07131D', alignSelf: 'center' },
   detailDate: { color: colors.text, fontSize: 15, fontWeight: '700', marginTop: 18, marginBottom: 12 },

@@ -1,0 +1,384 @@
+export type ApiUser = {
+  id: number;
+  name: string;
+  email: string;
+  role: string;
+  is_active: boolean;
+  must_change_password: boolean;
+};
+
+export type LoginResponse = {
+  token: string;
+  user: ApiUser;
+};
+
+export type CaptureUploadInput = {
+  captureId: string;
+  capturedAt: string;
+  latitude: number | null;
+  longitude: number | null;
+  accuracy: number | null;
+  photoUri: string;
+};
+
+export type CaptureUploadResponse = {
+  capture_id: string;
+  captured_at: string;
+  latitude: number | null;
+  longitude: number | null;
+  accuracy: number | null;
+  created_at: string;
+  draft_id: number;
+  draft_expires_at: string;
+};
+
+export type ReportSubmissionInput = {
+  category_id: number;
+  description: string;
+  address: string;
+  landmark: string;
+  lat: number;
+  lon: number;
+};
+
+export type ReportSubmissionResponse = {
+  id: number;
+  status: string;
+  created_by: number;
+  [key: string]: unknown;
+};
+
+export class ApiError extends Error {
+  readonly status: number;
+  readonly code: string;
+
+  constructor(
+    message: string,
+    status: number,
+    code: string,
+  ) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.code = code;
+  }
+}
+
+type RequestOptions = {
+  method?: string;
+  body?: string | FormData;
+  token?: string;
+  timeoutMs?: number;
+  expectedStatuses?: readonly number[];
+};
+
+type ReactNativePhotoPart = {
+  uri: string;
+  name: string;
+  type: string;
+};
+
+type ReactNativeFormData = FormData & {
+  append(name: string, value: ReactNativePhotoPart): void;
+};
+
+function createReactNativeFormData(): ReactNativeFormData {
+  return new FormData() as ReactNativeFormData;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null;
+}
+
+export function normalizeApiBaseUrl(value?: string): string {
+  const baseUrl = value?.trim().replace(/\/+$/, '');
+  if (!baseUrl) {
+    throw new ApiError(
+      'The API URL is not configured. Set EXPO_PUBLIC_API_BASE_URL and try again.',
+      0,
+      'api_not_configured',
+    );
+  }
+  return /\/api\/v1$/i.test(baseUrl) ? baseUrl : `${baseUrl}/api/v1`;
+}
+
+function isIsoTimestamp(value: unknown): value is string {
+  if (typeof value !== 'string') return false;
+  const parts = value.match(
+    /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(Z|[+-]\d{2}:\d{2})$/,
+  );
+  if (!parts) return false;
+
+  const year = Number(parts[1]);
+  const month = Number(parts[2]);
+  const day = Number(parts[3]);
+  const hour = Number(parts[4]);
+  const minute = Number(parts[5]);
+  const second = Number(parts[6]);
+  if (month < 1 || month > 12 || hour > 23 || minute > 59 || second > 59) return false;
+
+  const leapYear = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+  const daysInMonth = [31, leapYear ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+  if (day < 1 || day > daysInMonth[month - 1]) return false;
+
+  const timezone = parts[7];
+  if (timezone !== 'Z') {
+    const offsetHour = Number(timezone.slice(1, 3));
+    const offsetMinute = Number(timezone.slice(4, 6));
+    if (offsetHour > 14 || offsetMinute > 59 || (offsetHour === 14 && offsetMinute !== 0)) {
+      return false;
+    }
+  }
+  return Number.isFinite(Date.parse(value));
+}
+
+function isNullableFiniteNumber(value: unknown): value is number | null {
+  return value === null || (typeof value === 'number' && Number.isFinite(value));
+}
+
+function isPositiveSafeInteger(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
+}
+
+function validationError(message: string): ApiError {
+  return new ApiError(message, 422, 'validation_error');
+}
+
+function validateUploadInput(capture: CaptureUploadInput): { name: string; type: string } {
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(capture.captureId)) {
+    throw validationError('The local capture ID is invalid.');
+  }
+  if (!isIsoTimestamp(capture.capturedAt)) {
+    throw validationError('The capture timestamp is invalid.');
+  }
+  if ((capture.latitude === null) !== (capture.longitude === null)) {
+    throw validationError('Latitude and longitude must be provided together.');
+  }
+  if (capture.latitude !== null
+    && (!Number.isFinite(capture.latitude) || capture.latitude < -90 || capture.latitude > 90)) {
+    throw validationError('The capture latitude is invalid.');
+  }
+  if (capture.longitude !== null
+    && (!Number.isFinite(capture.longitude) || capture.longitude < -180 || capture.longitude > 180)) {
+    throw validationError('The capture longitude is invalid.');
+  }
+  if (capture.accuracy !== null && (!Number.isFinite(capture.accuracy) || capture.accuracy < 0)) {
+    throw validationError('The capture location accuracy is invalid.');
+  }
+  if (!capture.photoUri.trim()) {
+    throw validationError('The capture photo URI is missing.');
+  }
+
+  const photoPath = capture.photoUri.split(/[?#]/, 1)[0] ?? capture.photoUri;
+  const extension = photoPath.match(/\.([A-Za-z0-9]+)$/)?.[1]?.toLowerCase();
+  if (extension === 'jpg' || extension === 'jpeg') {
+    return { name: `${capture.captureId}.jpg`, type: 'image/jpeg' };
+  }
+  if (extension === 'png') {
+    return { name: `${capture.captureId}.png`, type: 'image/png' };
+  }
+  throw validationError('The capture photo must be a JPEG or PNG image.');
+}
+
+function validateUploadResponse(value: unknown): CaptureUploadResponse {
+  if (!isRecord(value)
+    || typeof value.capture_id !== 'string'
+    || !isIsoTimestamp(value.captured_at)
+    || !isNullableFiniteNumber(value.latitude)
+    || !isNullableFiniteNumber(value.longitude)
+    || !isNullableFiniteNumber(value.accuracy)
+    || !isIsoTimestamp(value.created_at)
+    || !isPositiveSafeInteger(value.draft_id)
+    || !isIsoTimestamp(value.draft_expires_at)) {
+    throw new ApiError('CivicPulse returned an invalid capture response.', 200, 'invalid_response');
+  }
+  return {
+    capture_id: value.capture_id,
+    captured_at: value.captured_at,
+    latitude: value.latitude,
+    longitude: value.longitude,
+    accuracy: value.accuracy,
+    created_at: value.created_at,
+    draft_id: value.draft_id,
+    draft_expires_at: value.draft_expires_at,
+  };
+}
+
+function validateReportSubmissionInput(input: ReportSubmissionInput): void {
+  if (!isRecord(input)) throw validationError('The report submission payload is invalid.');
+  if (!isPositiveSafeInteger(input.category_id)) {
+    throw validationError('The report category ID is invalid.');
+  }
+  if (typeof input.description !== 'string' || input.description.length > 500) {
+    throw validationError('The report description must be 500 characters or fewer.');
+  }
+  if (typeof input.address !== 'string' || input.address.length > 255) {
+    throw validationError('The report address must be 255 characters or fewer.');
+  }
+  if (typeof input.landmark !== 'string' || input.landmark.length > 120) {
+    throw validationError('The report landmark must be 120 characters or fewer.');
+  }
+  if (typeof input.lat !== 'number' || !Number.isFinite(input.lat)
+    || input.lat < -90 || input.lat > 90) {
+    throw validationError('The report latitude must be from -90 to 90.');
+  }
+  if (typeof input.lon !== 'number' || !Number.isFinite(input.lon)
+    || input.lon < -180 || input.lon > 180) {
+    throw validationError('The report longitude must be from -180 to 180.');
+  }
+}
+
+function validateReportSubmissionResponse(value: unknown): ReportSubmissionResponse {
+  if (!isRecord(value)
+    || !isPositiveSafeInteger(value.id)
+    || typeof value.status !== 'string'
+    || value.status.trim().length === 0
+    || !isPositiveSafeInteger(value.created_by)) {
+    throw new ApiError('CivicPulse returned an invalid report response.', 200, 'invalid_response');
+  }
+  return {
+    ...value,
+    id: value.id,
+    status: value.status,
+    created_by: value.created_by,
+  };
+}
+
+export function createApiClient(
+  configuredBaseUrl: string | undefined,
+  fetcher: typeof fetch = fetch,
+  formDataFactory: () => ReactNativeFormData = createReactNativeFormData,
+) {
+  async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
+    const url = `${normalizeApiBaseUrl(configuredBaseUrl)}${path}`;
+    const headers: Record<string, string> = { Accept: 'application/json' };
+    if (typeof options.body === 'string') headers['Content-Type'] = 'application/json';
+    if (options.token) headers.Authorization = `Bearer ${options.token}`;
+
+    let response: Response;
+    let data: unknown = null;
+    let invalidJson = false;
+    const controller = options.timeoutMs === undefined ? null : new AbortController();
+    const timeout = controller && options.timeoutMs !== undefined
+      ? setTimeout(() => controller.abort(), options.timeoutMs)
+      : null;
+    try {
+      response = await fetcher(url, {
+        method: options.method ?? 'GET',
+        headers,
+        body: options.body,
+        signal: controller?.signal,
+      });
+      try {
+        data = await response.json();
+      } catch (error) {
+        if (controller?.signal.aborted) throw error;
+        invalidJson = true;
+      }
+    } catch {
+      if (controller?.signal.aborted) {
+        throw new ApiError('The CivicPulse request timed out. It is safe to retry.', 0, 'timeout');
+      }
+      throw new ApiError(
+        'Could not connect to CivicPulse. Check your internet connection and try again.',
+        0,
+        'network_error',
+      );
+    } finally {
+      if (timeout !== null) clearTimeout(timeout);
+    }
+
+    if (!response.ok) {
+      const error = isRecord(data) && isRecord(data.error) ? data.error : null;
+      throw new ApiError(
+        typeof error?.message === 'string' ? error.message : 'CivicPulse could not complete the request.',
+        response.status,
+        typeof error?.code === 'string' ? error.code : 'request_failed',
+      );
+    }
+
+    if (options.expectedStatuses && !options.expectedStatuses.includes(response.status)) {
+      throw new ApiError(
+        'CivicPulse returned an unexpected response status.',
+        response.status,
+        'unexpected_status',
+      );
+    }
+
+    if (invalidJson || data === null) {
+      throw new ApiError('CivicPulse returned an empty response.', response.status, 'invalid_response');
+    }
+    return data as T;
+  }
+
+  return {
+    auth: {
+      login(email: string, password: string): Promise<LoginResponse> {
+        return request('/auth/login', {
+          method: 'POST',
+          body: JSON.stringify({ email, password }),
+        });
+      },
+      getCurrentUser(token: string): Promise<ApiUser> {
+        return request('/auth/me', { token });
+      },
+    },
+    captures: {
+      async uploadCapture(
+        token: string,
+        capture: CaptureUploadInput,
+      ): Promise<CaptureUploadResponse> {
+        const photo = validateUploadInput(capture);
+        const body = formDataFactory();
+        body.append('capture_id', capture.captureId);
+        body.append('captured_at', capture.capturedAt);
+        if (capture.latitude !== null && capture.longitude !== null) {
+          body.append('latitude', String(capture.latitude));
+          body.append('longitude', String(capture.longitude));
+        }
+        if (capture.accuracy !== null) body.append('accuracy', String(capture.accuracy));
+        body.append('photo', {
+          uri: capture.photoUri,
+          name: photo.name,
+          type: photo.type,
+        });
+
+        const response = await request<unknown>('/captures', {
+          method: 'POST',
+          token,
+          body,
+          timeoutMs: 120_000,
+          expectedStatuses: [200, 201],
+        });
+        const validated = validateUploadResponse(response);
+        if (validated.capture_id !== capture.captureId) {
+          throw new ApiError(
+            'CivicPulse returned a different capture ID than the one uploaded.',
+            200,
+            'capture_id_mismatch',
+          );
+        }
+        return validated;
+      },
+      async submitDraft(
+        token: string,
+        draftId: number,
+        input: ReportSubmissionInput,
+      ): Promise<ReportSubmissionResponse> {
+        if (!isPositiveSafeInteger(draftId)) {
+          throw validationError('The report draft ID is invalid.');
+        }
+        validateReportSubmissionInput(input);
+        const response = await request<unknown>(`/reports/drafts/${draftId}/submit`, {
+          method: 'POST',
+          token,
+          body: JSON.stringify(input),
+          expectedStatuses: [200, 201],
+        });
+        return validateReportSubmissionResponse(response);
+      },
+    },
+  };
+}
+
+export const api = createApiClient(process.env.EXPO_PUBLIC_API_BASE_URL);
