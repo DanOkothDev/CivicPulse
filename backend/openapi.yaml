@@ -1197,7 +1197,7 @@ components:
         captured_at: {type: string, format: date-time}
         latitude: {type: number, nullable: true}
         longitude: {type: number, nullable: true}
-        accuracy: {type: number, nullable: true}
+        accuracy: {type: number, nullable: true, minimum: 0}
         created_at: {type: string, format: date-time}
         draft_id: {type: integer, nullable: true, description: Null only for legacy captures without an associated draft}
         draft_expires_at: {type: string, format: date-time, nullable: true, description: Null only for legacy captures without an associated draft}
@@ -1218,6 +1218,15 @@ components:
         captured_at: {type: string, format: date-time}
         latitude: {type: number, nullable: true}
         longitude: {type: number, nullable: true}
+        accuracy: {type: number, nullable: true, minimum: 0}
+        ai_category:
+          type: object
+          nullable: true
+          properties:
+            id: {type: integer}
+            name: {type: string}
+        ai_class_name: {type: string, nullable: true}
+        ai_confidence: {type: number, nullable: true, minimum: 0, maximum: 1}
         category:
           type: object
           nullable: true

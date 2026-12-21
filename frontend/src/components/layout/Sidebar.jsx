@@ -198,6 +198,21 @@ export default function Sidebar({ isOpen, onClose }) {
                 </NavLink>
 
                 <NavLink
+                  to="/my-drafts"
+                  onClick={onClose}
+                  className={({ isActive }) =>
+                    `flex items-center gap-3 px-3 py-2.5 rounded-2xl text-xs font-bold transition-all ${
+                      isActive
+                        ? `${GRADIENT} text-white shadow-md`
+                        : "text-[#5F5F5F] hover:bg-white/80 hover:text-[#0B5A9C]"
+                    }`
+                  }
+                >
+                  <CheckSquare className="w-4 h-4 shrink-0" />
+                  <span>My Drafts</span>
+                </NavLink>
+
+                <NavLink
                   to="/community-analytics"
                   onClick={onClose}
                   className={({ isActive }) =>

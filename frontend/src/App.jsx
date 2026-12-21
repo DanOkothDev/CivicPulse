@@ -19,6 +19,7 @@ import ResetPasswordPage from './pages/auth/ResetPasswordPage';
 // Portal Screens
 import ResidentDashboardPage from './pages/resident/ResidentDashboardPage';
 import MyReportsPage from './pages/resident/MyReportsPage';
+import MyDraftsPage from './pages/resident/MyDraftsPage';
 import ReportIssuePage from './pages/resident/ReportIssuePage';
 import CommunityMapPage from './pages/resident/CommunityMapPage';
 import ReportDetailsPage from './pages/resident/ReportDetailsPage';
@@ -136,6 +137,7 @@ export default function App() {
               <Route path="/report/new" element={<CountyReportAccess><ReportIssuePage /></CountyReportAccess>} />
               <Route path="/reports/:id" element={<CountyReportAccess><ReportDetailsPage /></CountyReportAccess>} />
               <Route path="/my-reports" element={<CountyReportAccess><MyReportsPage /></CountyReportAccess>} />
+              <Route path="/my-drafts" element={<CountyReportAccess><MyDraftsPage /></CountyReportAccess>} />
               <Route path="/community-map" element={<CountyReportAccess><CommunityMapPage /></CountyReportAccess>} />
               <Route path="/communities" element={<RoleRoute roles={['resident']}><DepartmentCommunitiesPage /></RoleRoute>} />
               <Route path="/communities/:communityId" element={<RoleRoute roles={['resident']}><DepartmentCommunityPage /></RoleRoute>} />

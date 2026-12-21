@@ -63,6 +63,24 @@ function reportResponse(overrides = {}) {
   };
 }
 
+const draftResponse = {
+  id: 38,
+  capture_id: capture.captureId,
+  created_at: '2026-12-20T10:15:00+00:00',
+  expires_at: '2026-12-22T10:15:00+00:00',
+  captured_at: capture.capturedAt,
+  latitude: capture.latitude,
+  longitude: capture.longitude,
+  accuracy: capture.accuracy,
+  ai_category: { id: 4, name: 'Roads' },
+  ai_class_name: 'road_damage',
+  ai_confidence: 0.91,
+  category: null,
+  description: null,
+  address: null,
+  landmark: null,
+};
+
 function clientWithResponse(json, status = 201) {
   const requests = [];
   const nativeUploads = [];
@@ -92,6 +110,130 @@ describe('capture upload API client', () => {
     assert.equal(requests[0].url, 'https://civicpulse.example/api/v1/categories');
     assert.equal(requests[0].options.method, 'GET');
     assert.equal(nativeUploads.length, 0);
+  });
+
+  describe('resident draft and report APIs', () => {
+    it('lists only the authenticated resident draft payload, including AI and location metadata', async () => {
+      const requests = [];
+      const client = createApiClient(
+        'https://civicpulse.example/api/v1/',
+        async (url, options) => {
+          requests.push({ url, options });
+          return Response.json({ items: [draftResponse] });
+        },
+      );
+
+      assert.deepEqual(await client.captures.listDrafts('resident.jwt.token'), [draftResponse]);
+      assert.equal(requests[0].url, 'https://civicpulse.example/api/v1/captures/drafts');
+      assert.equal(requests[0].options.headers.Authorization, 'Bearer resident.jwt.token');
+    });
+
+    it('returns an empty draft list and rejects malformed draft metadata', async () => {
+      const empty = createApiClient(
+        'https://civicpulse.example',
+        async () => Response.json({ items: [] }),
+      );
+      assert.deepEqual(await empty.captures.listDrafts('resident.jwt.token'), []);
+
+      const invalid = createApiClient(
+        'https://civicpulse.example',
+        async () => Response.json({ items: [{ ...draftResponse, ai_confidence: 1.2 }] }),
+      );
+      await assert.rejects(invalid.captures.listDrafts('resident.jwt.token'), {
+        code: 'invalid_response',
+      });
+    });
+
+    it('downloads the original private capture photo with bearer authorization and caches it privately', async () => {
+      const requests = [];
+      const cached = [];
+      const client = createApiClient(
+        'https://civicpulse.example',
+        async (url, options) => {
+          requests.push({ url, options });
+          return new Response(new Uint8Array([0xff, 0xd8, 0xff]), {
+            status: 200,
+            headers: { 'content-type': 'image/jpeg' },
+          });
+        },
+        undefined,
+        async (captureId, bytes, mimeType) => {
+          cached.push({ captureId, bytes: [...bytes], mimeType });
+          return { uri: 'file:///private-cache/original.jpg', cleanup() {} };
+        },
+      );
+
+      const photo = await client.captures.downloadPhoto('resident.jwt.token', capture.captureId);
+      assert.equal(photo.uri, 'file:///private-cache/original.jpg');
+      assert.equal(requests[0].url, `https://civicpulse.example/api/v1/captures/${capture.captureId}/photo`);
+      assert.equal(requests[0].options.method, 'GET');
+      assert.equal(requests[0].options.headers.Authorization, 'Bearer resident.jwt.token');
+      assert.equal(requests[0].options.headers.Accept, 'image/jpeg, image/png');
+      assert.deepEqual(cached, [{
+        captureId: capture.captureId,
+        bytes: [0xff, 0xd8, 0xff],
+        mimeType: 'image/jpeg',
+      }]);
+    });
+
+    it('surfaces expired sessions, unavailable photos, invalid images, and network failures', async () => {
+      for (const [status, code] of [[401, 'session_expired'], [404, 'not_found']]) {
+        const client = createApiClient(
+          'https://civicpulse.example',
+          async () => Response.json({ error: { code, message: `Failure ${status}` } }, { status }),
+          undefined,
+          async () => {
+            throw new Error('must not cache an error response');
+          },
+        );
+        await assert.rejects(client.captures.downloadPhoto('resident.jwt.token', capture.captureId), {
+          status,
+          code,
+          message: `Failure ${status}`,
+        });
+      }
+
+      const invalidImage = createApiClient(
+        'https://civicpulse.example',
+        async () => new Response('not an image', {
+          status: 200,
+          headers: { 'content-type': 'text/plain' },
+        }),
+      );
+      await assert.rejects(invalidImage.captures.downloadPhoto('resident.jwt.token', capture.captureId), {
+        code: 'invalid_response',
+      });
+
+      const offline = createApiClient('https://civicpulse.example', async () => {
+        throw new TypeError('network internals');
+      });
+      await assert.rejects(offline.captures.downloadPhoto('resident.jwt.token', capture.captureId), {
+        code: 'network_error',
+        status: 0,
+      });
+    });
+
+    it('lists only reports created by the current resident', async () => {
+      const requests = [];
+      const expected = [reportResponse()];
+      const client = createApiClient(
+        'https://civicpulse.example',
+        async (url, options) => {
+          requests.push({ url, options });
+          return Response.json({ items: expected });
+        },
+      );
+
+      assert.deepEqual(await client.reports.listMine('resident.jwt.token'), [{
+        id: expected[0].id,
+        category: expected[0].category,
+        description: expected[0].description,
+        status: expected[0].status,
+        created_at: expected[0].created_at,
+      }]);
+      assert.equal(requests[0].url, 'https://civicpulse.example/api/v1/reports?mine=true&page=1&per_page=200');
+      assert.equal(requests[0].options.headers.Authorization, 'Bearer resident.jwt.token');
+    });
   });
 
   it('rejects malformed category catalogs', async () => {

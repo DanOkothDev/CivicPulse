@@ -4,6 +4,7 @@ import uuid
 from flask import Blueprint, current_app, jsonify, request, send_file
 
 from ..auth_utils import current_user, roles_required
+from ..extensions import db
 from ..capture_service import (
     create_capture,
     get_resident_capture_draft,
@@ -12,7 +13,7 @@ from ..capture_service import (
     list_resident_capture_drafts,
     serialize_capture,
 )
-from ..models import CapturePhoto
+from ..models import Category, CapturePhoto
 from ..jobqueue import enqueue
 from ..jobs import process_new_capture
 
@@ -52,6 +53,10 @@ def list_captures():
 def _draft_json(draft):
     capture = draft.capture
     category = draft.category
+    ai_category = (
+        db.session.get(Category, capture.ai_category_id)
+        if capture.ai_category_id is not None else None
+    )
     return {
         'id': draft.id,
         'capture_id': capture.capture_uuid,
@@ -60,6 +65,13 @@ def _draft_json(draft):
         'captured_at': capture.captured_at.isoformat(),
         'latitude': capture.latitude,
         'longitude': capture.longitude,
+        'accuracy': capture.accuracy,
+        'ai_category': (
+            {'id': ai_category.id, 'name': ai_category.name}
+            if ai_category else None
+        ),
+        'ai_class_name': capture.ai_class_name,
+        'ai_confidence': capture.ai_confidence,
         'category': {'id': category.id, 'name': category.name} if category else None,
         'description': draft.description,
         'address': draft.address,

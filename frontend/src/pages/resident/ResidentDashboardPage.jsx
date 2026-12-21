@@ -116,7 +116,6 @@ export default function ResidentDashboardPage() {
 
   const [activeTab, setActiveTab] = useState("my_reports");
   const [reports, setReports] = useState([]);
-  const [captureDrafts, setCaptureDrafts] = useState([]);
   const [followingReports, setFollowingReports] = useState([]);
   const [loading, setLoading] = useState(true);
   const [statusFilter, setStatusFilter] = useState("all");
@@ -125,7 +124,7 @@ export default function ResidentDashboardPage() {
   const fetchReports = async () => {
     setLoading(true);
     try {
-      const [response, followingResponse, draftsResponse] = await Promise.all([
+      const [response, followingResponse] = await Promise.all([
         api.reports.list({
           status: statusFilter !== "all" ? statusFilter : undefined,
           search: searchVal || undefined,
@@ -133,11 +132,9 @@ export default function ResidentDashboardPage() {
           following: activeTab === "following" ? true : undefined,
         }),
         api.reports.list({ following: true }),
-        api.captures.listDrafts(),
       ]);
       setReports(response.items || []);
       setFollowingReports(followingResponse.items || []);
-      setCaptureDrafts(draftsResponse.items || []);
     } catch (err) {
       toast.error(`Could not load reports: ${err.message}`);
     } finally {
@@ -165,7 +162,6 @@ export default function ResidentDashboardPage() {
     reported: reports.filter((r) => r.status === "reported").length,
     resolved: reports.filter((r) => r.status === "resolved").length,
   };
-
   const chipClass = (active) =>
     `text-xs font-semibold px-4 py-1.5 rounded-full transition-all shrink-0 ${
       active
@@ -215,14 +211,19 @@ export default function ResidentDashboardPage() {
           </div>
         </div>
 
-        <PillLink
-          to="/report/new"
-          icon={PlusCircle}
-          className="shrink-0"
-          data-tour="resident-report"
-        >
-          File a new issue
-        </PillLink>
+        <div className="flex flex-wrap items-center gap-2">
+          <PillLink to="/my-drafts" icon={ClipboardList} className="shrink-0">
+            My Drafts
+          </PillLink>
+          <PillLink
+            to="/report/new"
+            icon={PlusCircle}
+            className="shrink-0"
+            data-tour="resident-report"
+          >
+            File a new issue
+          </PillLink>
+        </div>
       </div>
 
       {/* Summary */}
@@ -252,48 +253,6 @@ export default function ResidentDashboardPage() {
           icon={Bell}
         />
       </div>
-
-      {captureDrafts.length > 0 && (
-        <section className={`${CARD} p-5`} aria-labelledby="camera-drafts-title">
-          <div className="mb-4 border-b border-[#cfe9f0] pb-3">
-            <h2 id="camera-drafts-title" className="text-base font-extrabold text-[#5F5F5F]">
-              Camera drafts
-            </h2>
-            <p className="mt-1 text-xs text-[#7a8a90]">
-              Complete a report within 48 hours of capturing it.
-            </p>
-          </div>
-          <div className="space-y-3">
-            {captureDrafts.map((draft) => (
-              <div
-                key={draft.id}
-                className="flex flex-col gap-3 rounded-2xl border border-[#cfe9f0] bg-[#E6F5F8] p-4 sm:flex-row sm:items-center sm:justify-between"
-              >
-                <div>
-                  <p className="text-xs font-bold text-[#4a4a4a]">
-                    {draft.category?.name || "Uncategorized camera capture"}
-                  </p>
-                  <p className="mt-1 text-[11px] text-[#7a8a90]">
-                    Captured {new Date(draft.captured_at).toLocaleString()} · Expires{" "}
-                    {new Date(draft.expires_at).toLocaleString()}
-                  </p>
-                  {draft.description && (
-                    <p className="mt-1 line-clamp-2 text-xs text-[#5F5F5F]">
-                      {draft.description}
-                    </p>
-                  )}
-                </div>
-                <Link
-                  to={`/report/new?capture_draft_id=${draft.id}`}
-                  className={`inline-flex shrink-0 items-center justify-center gap-2 rounded-full ${GRADIENT} px-4 py-2 text-xs font-bold text-white hover:brightness-110`}
-                >
-                  Complete report <ArrowRight className="h-3.5 w-3.5" />
-                </Link>
-              </div>
-            ))}
-          </div>
-        </section>
-      )}
 
       {/* Tabs */}
       <div className="flex items-center gap-2 overflow-x-auto pb-1">

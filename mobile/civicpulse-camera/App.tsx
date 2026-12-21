@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AppState } from 'react-native';
+import { AppState, View } from 'react-native';
 import * as Network from 'expo-network';
 import CameraScreen from './src/features/camera/CameraScreen';
 import type { CaptureMetadata } from './src/features/camera/types';
 import HomeScreen from './src/features/home/HomeScreen';
+import MyDraftsScreen from './src/features/captures/MyDraftsScreen';
 import {
   claimPendingCapture,
   getPendingCaptureCount,
@@ -23,6 +24,9 @@ import {
   saveCapture,
 } from './src/features/captures/captureStorage';
 import MyCapturesScreen from './src/features/captures/MyCapturesScreen';
+import MyReportsScreen from './src/features/reports/MyReportsScreen';
+import ResidentTabBar from './src/features/navigation/ResidentTabBar';
+import type { ResidentTab } from './src/features/navigation/residentNavigation';
 import {
   CaptureReportSubmissionService,
   type CaptureReportSubmissionFields,
@@ -43,9 +47,14 @@ function isUnauthorized(error: unknown): boolean {
 }
 
 export default function App() {
-  const [screen, setScreen] = useState<'home' | 'camera' | 'gallery' | 'sign-in' | 'claim'>('home');
+  const [screen, setScreen] = useState<ResidentTab | 'camera' | 'sign-in' | 'claim'>('home');
   const [notice, setNotice] = useState('');
   const [pendingCount, setPendingCount] = useState(0);
+  const [homeCounts, setHomeCounts] = useState<{
+    accountUserId: number;
+    draftsCount: number | null;
+    reportsCount: number | null;
+  } | null>(null);
   const [unboundCaptureCount, setUnboundCaptureCount] = useState(0);
   const [storageReady, setStorageReady] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -65,6 +74,7 @@ export default function App() {
   });
   const [syncRevision, setSyncRevision] = useState(0);
   const savingRef = useRef(false);
+  const homeCountsRequest = useRef(0);
   const sessionRef = useRef<AuthSession | null>(null);
   const authService = useMemo(() => new AuthService(api.auth, secureTokenStorage), []);
   const captureSyncService = useMemo(() => new CaptureSyncService({
@@ -233,6 +243,55 @@ export default function App() {
     return () => { active = false; };
   }, [accountUserId]);
 
+  useEffect(() => {
+    const requestId = ++homeCountsRequest.current;
+    if (!session || screen !== 'home') {
+      if (!session) setHomeCounts(null);
+      return undefined;
+    }
+
+    let active = true;
+    const { user, token } = session;
+    const isCurrent = () => (
+      active
+      && homeCountsRequest.current === requestId
+      && sessionRef.current?.user.id === user.id
+      && sessionRef.current.token === token
+    );
+    setHomeCounts({ accountUserId: user.id, draftsCount: null, reportsCount: null });
+
+    void api.captures.listDrafts(token)
+      .then((drafts) => {
+        if (!isCurrent()) return;
+        setHomeCounts((current) => current?.accountUserId === user.id
+          ? { ...current, draftsCount: drafts.length }
+          : current);
+      })
+      .catch((error: unknown) => {
+        if (isCurrent()) {
+          setNotice(`Could not load the My Drafts count: ${error instanceof Error ? error.message : 'Please try again.'}`);
+        }
+      });
+
+    void api.reports.listMine(token)
+      .then((reports) => {
+        if (!isCurrent()) return;
+        setHomeCounts((current) => current?.accountUserId === user.id
+          ? { ...current, reportsCount: reports.length }
+          : current);
+      })
+      .catch((error: unknown) => {
+        if (isCurrent()) {
+          setNotice(`Could not load the My Reports count: ${error instanceof Error ? error.message : 'Please try again.'}`);
+        }
+      });
+
+    return () => {
+      active = false;
+      if (homeCountsRequest.current === requestId) homeCountsRequest.current += 1;
+    };
+  }, [screen, session]);
+
   async function signIn(email: string, password: string): Promise<AuthSession> {
     const authenticatedSession = await authService.signIn(email, password);
     applySession(authenticatedSession);
@@ -316,6 +375,9 @@ export default function App() {
       />
     );
   }
+  if (screen === 'claim') {
+    return <SignInScreen onBack={() => setScreen('home')} onSignIn={signIn} />;
+  }
 
   async function confirmCapture(capture: CaptureMetadata): Promise<void> {
     if (savingRef.current) return;
@@ -340,54 +402,85 @@ export default function App() {
     return <SignInScreen onBack={() => setScreen('home')} onSignIn={signIn} />;
   }
 
-  if (screen === 'camera' || screen === 'gallery') {
+  if (screen === 'camera') {
     return (
-      <>
-        <CameraScreen
-          visible={screen === 'camera'}
-          saving={saving}
-          saveError={saveError}
-          onClose={() => setScreen('home')}
-          onOpenGallery={() => setScreen('gallery')}
-          onConfirm={confirmCapture}
-        />
-        {screen === 'gallery' && (
+      <CameraScreen
+        visible
+        saving={saving}
+        saveError={saveError}
+        onClose={() => setScreen('home')}
+        onOpenGallery={() => setScreen('captures')}
+        onConfirm={confirmCapture}
+      />
+    );
+  }
+
+  return (
+    <View style={{ flex: 1 }}>
+      <View style={{ flex: 1 }}>
+        {screen === 'home' ? (
+          <HomeScreen
+            pendingCount={pendingCount}
+            onCapture={() => { setSaveError(''); setScreen('camera'); }}
+            notice={notice}
+            onDismissNotice={() => setNotice('')}
+            authStatus={authStatus}
+            authUser={session?.user ?? null}
+            authMessage={authMessage}
+            signingOut={signingOut}
+            onSignIn={() => setScreen('sign-in')}
+            onSignOut={() => void signOut()}
+            onRetryAuth={() => void retryAuthentication()}
+            unboundCaptureCount={unboundCaptureCount}
+            onClaimOfflineCaptures={() => setScreen('claim')}
+            onOpenCaptures={() => setScreen('captures')}
+            onOpenDrafts={() => setScreen('drafts')}
+            onOpenReports={() => setScreen('reports')}
+            draftsCount={homeCounts?.accountUserId === accountUserId ? homeCounts.draftsCount : null}
+            reportsCount={homeCounts?.accountUserId === accountUserId ? homeCounts.reportsCount : null}
+            syncPendingCount={activeSyncSnapshot?.pendingCount ?? 0}
+            syncUploadingCount={activeSyncSnapshot?.uploadingCount ?? 0}
+            syncUploadedCount={activeSyncSnapshot?.uploadedCount ?? 0}
+            syncFailedCount={activeSyncSnapshot?.failedCount ?? 0}
+            syncError={activeSyncSnapshot?.errors[0]?.message ?? null}
+            syncing={activeSyncSnapshot?.isSyncing ?? false}
+            onRetrySync={() => void retrySynchronization()}
+          />
+        ) : screen === 'captures' ? (
           <MyCapturesScreen
             key={accountUserId ?? 'signed-out'}
             accountUserId={accountUserId}
             syncRevision={syncRevision}
             onRetryCapture={retryGalleryCapture}
-            onLoadReportCategories={() => api.categories.list()}
+            onBack={() => setScreen('home')}
+          />
+        ) : screen === 'drafts' ? (
+          <MyDraftsScreen
+            key={accountUserId ?? 'signed-out'}
+            accountUserId={accountUserId}
+            token={session?.token ?? null}
+            onLoadDrafts={(token) => api.captures.listDrafts(token)}
+            onLoadPhoto={(token, captureId) => api.captures.downloadPhoto(token, captureId)}
+            onLoadCategories={() => api.categories.list()}
             onSubmitCapture={submitGalleryCapture}
-            onBack={() => setScreen('camera')}
+            onSignIn={() => setScreen('sign-in')}
+          />
+        ) : (
+          <MyReportsScreen
+            key={accountUserId ?? 'signed-out'}
+            accountUserId={accountUserId}
+            token={session?.token ?? null}
+            onLoadReports={(token) => api.reports.listMine(token)}
+            onSignIn={() => setScreen('sign-in')}
           />
         )}
-      </>
-    );
-  }
-
-  return (
-    <HomeScreen
-      pendingCount={activeSyncSnapshot?.pendingCount ?? pendingCount}
-      onCapture={() => { setSaveError(''); setScreen('camera'); }}
-      notice={notice}
-      onDismissNotice={() => setNotice('')}
-      authStatus={authStatus}
-      authUser={session?.user ?? null}
-      authMessage={authMessage}
-      signingOut={signingOut}
-      onSignIn={() => setScreen('sign-in')}
-      onSignOut={() => void signOut()}
-      onRetryAuth={() => void retryAuthentication()}
-      unboundCaptureCount={unboundCaptureCount}
-      onClaimOfflineCaptures={() => setScreen('claim')}
-      syncPendingCount={activeSyncSnapshot?.pendingCount ?? 0}
-      syncUploadingCount={activeSyncSnapshot?.uploadingCount ?? 0}
-      syncUploadedCount={activeSyncSnapshot?.uploadedCount ?? 0}
-      syncFailedCount={activeSyncSnapshot?.failedCount ?? 0}
-      syncError={activeSyncSnapshot?.errors[0]?.message ?? null}
-      syncing={activeSyncSnapshot?.isSyncing ?? false}
-      onRetrySync={() => void retrySynchronization()}
-    />
+      </View>
+      <ResidentTabBar
+        activeTab={screen === 'home' || screen === 'captures' || screen === 'drafts' || screen === 'reports'
+          ? screen
+          : 'home'}
+        onSelect={(tab) => setScreen(tab)}
+      />
+    </View>
   );
 }

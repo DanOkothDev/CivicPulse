@@ -149,6 +149,7 @@ describe("resident report classification", () => {
       id: 9,
       capture_id: "capture-uuid",
       captured_at: "2026-12-19T14:25:30+00:00",
+      expires_at: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
       latitude: 10.25,
       longitude: 10.5,
       category: { id: 1, name: "Pothole" },
@@ -172,5 +173,54 @@ describe("resident report classification", () => {
       });
     });
     expect(api.reports.create).not.toHaveBeenCalled();
+  });
+
+  it("does not submit a locally expired camera draft", async () => {
+    api.captures.getDraft.mockResolvedValue({
+      id: 10,
+      expires_at: new Date(Date.now() - 1).toISOString(),
+      latitude: 10.25,
+      longitude: 10.5,
+      category: { id: 1, name: "Pothole" },
+      description: "Captured issue",
+    });
+    renderReportForm(["/report/new?capture_draft_id=10"]);
+
+    expect(await screen.findByText(/This draft has expired and is no longer eligible/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Submit report" }).disabled).toBe(true);
+    expect(api.captures.submitDraft).not.toHaveBeenCalled();
+  });
+
+  it("marks a draft expired when the server rejects submission with draft_expired", async () => {
+    const user = userEvent.setup();
+    api.captures.getDraft.mockResolvedValue({
+      id: 11,
+      expires_at: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+      latitude: 10.25,
+      longitude: 10.5,
+      category: { id: 1, name: "Pothole" },
+      description: "Captured issue",
+    });
+    api.captures.submitDraft.mockRejectedValue(
+      Object.assign(new Error("Draft expired"), { status: 410, code: "draft_expired" }),
+    );
+    renderReportForm(["/report/new?capture_draft_id=11"]);
+    await screen.findByText(/This private camera photo was captured/);
+    await user.click(screen.getByRole("button", { name: "Submit report" }));
+
+    expect(await screen.findByText(/This draft has expired and is no longer eligible/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Submit report" }).disabled).toBe(true);
+  });
+
+  it("shows a clear unavailable message instead of opening a new-report form for an expired draft", async () => {
+    api.captures.getDraft.mockRejectedValue(
+      Object.assign(new Error("Not found"), { status: 404, code: "not_found" }),
+    );
+    renderReportForm(["/report/new?capture_draft_id=12"]);
+
+    expect(await screen.findByRole("heading", { name: "Draft unavailable" })).toBeTruthy();
+    expect(screen.getByText(/unavailable or may have expired/)).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Back to My Drafts" }).getAttribute("href")).toBe("/my-drafts");
+    expect(screen.queryByRole("button", { name: "Submit report" })).toBeNull();
   });
 });

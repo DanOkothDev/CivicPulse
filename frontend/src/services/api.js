@@ -51,6 +51,42 @@ async function request(endpoint, options = {}) {
   return data;
 }
 
+async function requestBlob(endpoint, options = {}) {
+  const headers = new Headers(options.headers);
+  const token = localStorage.getItem('civicpulse_token');
+  if (token && !headers.has('Authorization')) {
+    headers.set('Authorization', `Bearer ${token}`);
+  }
+
+  let response;
+  try {
+    response = await fetch(`${BASE_URL}${endpoint}`, { ...options, headers });
+  } catch (cause) {
+    const error = new Error(
+      'Unable to connect to CivicPulse right now. Please try again shortly.'
+    );
+    error.code = 'backend_offline';
+    error.cause = cause;
+    throw error;
+  }
+
+  if (!response.ok) {
+    let data;
+    try {
+      data = await response.json();
+    } catch {
+      data = null;
+    }
+    const error = new Error(data?.error?.message || 'Something went wrong. Please try again.');
+    error.status = response.status;
+    error.code = data?.error?.code || 'server_error';
+    error.details = data?.error?.details || {};
+    throw error;
+  }
+
+  return response.blob();
+}
+
 function queryString(params) {
   const query = new URLSearchParams();
   Object.entries(params).forEach(([key, value]) => {
@@ -299,6 +335,10 @@ export const api = {
   captures: {
     listDrafts() {
       return request('/captures/drafts');
+    },
+
+    getPhoto(captureId) {
+      return requestBlob(`/captures/${encodeURIComponent(captureId)}/photo`);
     },
 
     getDraft(id) {
