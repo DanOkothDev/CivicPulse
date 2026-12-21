@@ -2,7 +2,9 @@ import csv
 import click
 import hashlib
 import os
-from sqlalchemy import text
+import uuid
+from datetime import datetime, timedelta, timezone
+from sqlalchemy import and_, or_, text
 from sqlalchemy.exc import SQLAlchemyError
 
 from werkzeug.security import generate_password_hash
@@ -14,10 +16,11 @@ from .county_boundaries import (
 )
 from .civicai import GROQ_RESPONSES_TOOL_MODELS, list_groq_models
 from .constants import DEFAULT_CATEGORIES, ROLES
+from .capture_service import expire_capture_drafts
 from .extensions import db
 from .jobqueue import enqueue, queue_info
-from .jobs import process_new_report
-from .models import Area, Category, ClassificationFeedback, County, Department, Report, User
+from .jobs import process_new_capture, process_new_report
+from .models import Area, CapturePhoto, Category, ClassificationFeedback, County, Department, Report, User
 from .storage import download_photo
 
 
@@ -176,6 +179,44 @@ def register_cli(app):
         for report_id in ids:
             enqueue(process_new_report, report_id)
         click.echo(f'Queued {len(ids)} report(s).')
+
+    @app.cli.command('process-captures')
+    @click.argument('ids', nargs=-1, type=int)
+    @click.option('--all-pending', 'everything', is_flag=True,
+                  help='Queue pending, failed, or expired-processing captures for recovery.')
+    def process_captures(ids, everything):
+        """Queue private AI inference for retained captures without creating reports."""
+        if everything:
+            lease_cutoff = datetime.now(timezone.utc) - timedelta(minutes=10)
+            ids = [
+                capture_id
+                for capture_id, in CapturePhoto.query
+                .with_entities(CapturePhoto.id)
+                .filter(or_(
+                    CapturePhoto.processing_status.in_(('pending', 'failed')),
+                    and_(
+                        CapturePhoto.processing_status == 'processing',
+                        or_(
+                            CapturePhoto.processing_started_at.is_(None),
+                            CapturePhoto.processing_started_at <= lease_cutoff,
+                        ),
+                    ),
+                ))
+                .order_by(CapturePhoto.id)
+            ]
+        for capture_id in ids:
+            enqueue(
+                process_new_capture,
+                capture_id,
+                job_id=f'capture:{capture_id}:{uuid.uuid4().hex}',
+            )
+        click.echo(f'Queued {len(ids)} capture(s).')
+
+    @app.cli.command('expire-capture-drafts')
+    def expire_capture_drafts_command():
+        """Mark 48-hour-old private capture drafts expired; retain captures and photos."""
+        count = expire_capture_drafts()
+        click.echo(f'Expired {count} capture draft(s).')
 
     @app.cli.command('export-approved-feedback')
     @click.option('--output', required=True, type=click.Path(dir_okay=False, writable=True))

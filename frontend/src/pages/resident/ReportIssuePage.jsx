@@ -45,6 +45,7 @@ export default function ReportIssuePage() {
   const toast = useToast();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
+  const captureDraftId = searchParams.get("capture_draft_id");
 
   // Load the theme font once
   useEffect(() => {
@@ -59,6 +60,9 @@ export default function ReportIssuePage() {
 
   // Form State
   const [photo, setPhoto] = useState(null);
+  const [captureDraft, setCaptureDraft] = useState(null);
+  const [captureDraftLoading, setCaptureDraftLoading] = useState(false);
+  const [captureNeedsLocation, setCaptureNeedsLocation] = useState(false);
   const [categories, setCategories] = useState([]);
   const [categoryId, setCategoryId] = useState("");
   const [title, setTitle] = useState("");
@@ -123,7 +127,7 @@ export default function ReportIssuePage() {
         const catParam = searchParams.get("category");
         if (catParam) {
           setCategoryId(Number(catParam));
-        } else if (data.length > 0 && !categoryId) {
+        } else if (!captureDraftId && data.length > 0 && !categoryId) {
           setCategoryId(data[0].id);
         }
       })
@@ -143,6 +147,54 @@ export default function ReportIssuePage() {
     }
   }, [searchParams]);
 
+  useEffect(() => {
+    if (!captureDraftId) {
+      setCaptureDraft(null);
+      setCaptureNeedsLocation(false);
+      return undefined;
+    }
+
+    let active = true;
+    setCaptureDraftLoading(true);
+    api.captures
+      .getDraft(captureDraftId)
+      .then((draft) => {
+        if (!active) return;
+        setCaptureDraft(draft);
+        setTitle("");
+        setDescription(draft.description || "");
+        setCategoryId(draft.category?.id || "");
+        setAddress(draft.address || "");
+        setLandmark(draft.landmark || "");
+        const hasLocation = draft.latitude != null && draft.longitude != null;
+        setCaptureNeedsLocation(!hasLocation);
+        if (hasLocation) {
+          setLocation({ lat: draft.latitude, lon: draft.longitude });
+          setAccuracy("Location saved with camera capture");
+        } else {
+          setAccuracy("Select the issue location on the map");
+        }
+      })
+      .catch((error) => {
+        if (!active) return;
+        toast.error(`Could not load camera draft: ${error.message}`);
+        navigate("/dashboard");
+      })
+      .finally(() => {
+        if (active) setCaptureDraftLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [captureDraftId]);
+
+  useEffect(() => {
+    if (captureDraft && !captureDraft.category?.id && categories.length > 0) {
+      setCategoryId(categories[0].id);
+    }
+  }, [captureDraft, categories]);
+
   // Browser Geolocation Trigger
   const handleGetLocation = () => {
     if (!navigator.geolocation) {
@@ -160,6 +212,7 @@ export default function ReportIssuePage() {
           lon: Number(pos.coords.longitude.toFixed(6)),
         };
         setLocation(newCoords);
+        setCaptureNeedsLocation(false);
         setAccuracy(
           `±${Math.round(pos.coords.accuracy || 5)} meters (Live GPS Lock)`,
         );
@@ -178,6 +231,7 @@ export default function ReportIssuePage() {
 
   const handleLocationPick = (coords) => {
     setLocation(coords);
+    setCaptureNeedsLocation(false);
     setAddress(
       `Pinned location: ${coords.lat.toFixed(4)}, ${coords.lon.toFixed(4)}`,
     );
@@ -186,10 +240,15 @@ export default function ReportIssuePage() {
   const handleSubmit = async (e) => {
     e.preventDefault();
 
-    if (!photo?.file) {
+    if (!captureDraft && !photo?.file) {
       toast.error(
         "Please attach a photo of the incident (JPEG or PNG under 5 MB)",
       );
+      return;
+    }
+
+    if (captureDraft && captureNeedsLocation) {
+      toast.error("Choose the issue location on the map before submitting.");
       return;
     }
 
@@ -212,13 +271,24 @@ export default function ReportIssuePage() {
       const fullDesc = title.trim()
         ? `${title.trim()}${description.trim() ? `: ${description.trim()}` : ""}`
         : description.trim();
-      formData.append("description", fullDesc.slice(0, 500));
-      formData.append("address", address);
-      formData.append("landmark", landmark);
-      formData.append("photo", photo.file);
-
-      const created = await api.reports.create(formData);
-      if ((aiSuggestion && feedbackChoice) || unsupportedPrediction) {
+      let created;
+      if (captureDraft) {
+        created = await api.captures.submitDraft(captureDraft.id, {
+          category_id: Number(categoryId),
+          lat: location.lat,
+          lon: location.lon,
+          description: fullDesc.slice(0, 500),
+          address,
+          landmark,
+        });
+      } else {
+        formData.append("description", fullDesc.slice(0, 500));
+        formData.append("address", address);
+        formData.append("landmark", landmark);
+        formData.append("photo", photo.file);
+        created = await api.reports.create(formData);
+      }
+      if (!captureDraft && ((aiSuggestion && feedbackChoice) || unsupportedPrediction)) {
         const prediction = aiSuggestion || unsupportedPrediction;
         try {
           await api.reports.submitClassificationFeedback(created.id, {
@@ -265,11 +335,12 @@ export default function ReportIssuePage() {
       {/* Header */}
       <div>
         <h1 className="text-3xl font-extrabold text-[#5F5F5F] tracking-tight">
-          Report a problem
+          {captureDraft ? "Complete camera report" : "Report a problem"}
         </h1>
         <p className="text-xs text-[#5F5F5F] mt-2 max-w-2xl leading-relaxed">
-          Tell us what needs fixing in your area by taking a photo, describing
-          the issue, and sharing its location.
+          {captureDraft
+            ? "Review the captured photo draft, add details, and confirm the issue location before submitting."
+            : "Tell us what needs fixing in your area by taking a photo, describing the issue, and sharing its location."}
         </p>
       </div>
 
@@ -285,10 +356,10 @@ export default function ReportIssuePage() {
               <div className="flex items-center gap-2.5">
                 <StepBadge n={1} />
                 <h2 className="text-base font-extrabold text-[#5F5F5F]">
-                  Add a photo
+                  {captureDraft ? "Camera photo" : "Add a photo"}
                 </h2>
               </div>
-              {photo && (
+              {(photo || captureDraft) && (
                 <span className="text-xs font-bold text-[#0B5A9C] flex items-center gap-1">
                   <CheckCircle2 className="w-4 h-4 text-[#1B8FC0]" />
                   <span>Photo attached</span>
@@ -296,15 +367,22 @@ export default function ReportIssuePage() {
               )}
             </div>
             <p className="text-xs text-[#5F5F5F]">
-              Take or upload a clear photo of the problem (JPEG or PNG, up to 5
-              MB).
+              {captureDraft
+                ? `This private camera photo was captured ${new Date(captureDraft.captured_at).toLocaleString()}. It will be attached to the report when submitted.`
+                : "Take or upload a clear photo of the problem (JPEG or PNG, up to 5 MB)."}
             </p>
 
-            <ImageUploadComponent
-              image={photo}
-              onImageChange={setPhoto}
-              onImageRemove={() => setPhoto(null)}
-            />
+            {captureDraft ? (
+              <p className="rounded-xl border border-[#cfe9f0] bg-[#E6F5F8] p-3 text-xs text-[#5F5F5F]">
+                The original capture remains private and retained after report submission.
+              </p>
+            ) : (
+              <ImageUploadComponent
+                image={photo}
+                onImageChange={setPhoto}
+                onImageRemove={() => setPhoto(null)}
+              />
+            )}
           </div>
 
           {/* 2. Details */}
@@ -423,7 +501,7 @@ export default function ReportIssuePage() {
                 type="text"
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
-                required
+                required={!captureDraft}
                 placeholder="e.g. Deep pothole along Ngong Road near bus stage"
                 className={INPUT}
               />
@@ -449,7 +527,7 @@ export default function ReportIssuePage() {
                 rows={3}
                 value={description}
                 onChange={(e) => setDescription(e.target.value.slice(0, 500))}
-                required
+                required={!captureDraft}
                 placeholder="Explain the problem in detail so the repair crew knows what to expect..."
                 className={`${INPUT} resize-none`}
               />
@@ -549,7 +627,7 @@ export default function ReportIssuePage() {
             <button
               data-tour="report-submit"
               type="submit"
-              disabled={loading}
+              disabled={loading || captureDraftLoading}
               className={`w-full rounded-full ${GRADIENT} px-6 py-3 text-sm font-bold text-white shadow-[0_8px_18px_-8px_rgba(11,90,156,0.7)] hover:brightness-110 transition disabled:opacity-50 flex items-center justify-center gap-2 mt-2`}
             >
               {loading ? (

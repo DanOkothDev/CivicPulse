@@ -7,7 +7,8 @@ from geoalchemy2.elements import WKTElement
 from sqlalchemy import and_, cast, func, or_
 from sqlalchemy.orm import joinedload
 
-from ..auth_utils import current_user, login_required, user_can_access_report
+from ..auth_utils import current_user, login_required, roles_required, user_can_access_report
+from ..capture_service import submit_capture_draft
 from ..constants import DEPARTMENT_CATEGORY_MAP, STATUSES
 from ..errors import ApiError
 from ..extensions import db
@@ -234,6 +235,42 @@ def create_report():
                     report.id, report.id,
                 )
     return jsonify(_one(report.id, user.id)), 201
+
+
+@bp.post('/reports/drafts/<int:draft_id>/submit')
+@roles_required('resident')
+def submit_report_draft(draft_id):
+    values = request.get_json(silent=True)
+    if values is not None and not isinstance(values, dict):
+        raise ApiError('validation_error', 'Expected a JSON object', 422)
+
+    user = current_user()
+    report, created = submit_capture_draft(user.id, draft_id, values or {})
+    if created:
+        try:
+            enqueue(process_new_report, report.id)
+        except Exception:
+            if current_app.config['QUEUE_MODE'] == 'inline':
+                current_app.logger.exception(
+                    'Inline processing failed for report %s; requeue it with process-reports %s',
+                    report.id, report.id,
+                )
+            else:
+                current_app.logger.exception(
+                    'Could not queue processing for report %s', report.id,
+                )
+                try:
+                    current_app.logger.warning(
+                        'Running report processing inline after queue failure: %s',
+                        report.id,
+                    )
+                    process_new_report(report.id)
+                except Exception:
+                    current_app.logger.exception(
+                        'Inline processing failed for report %s; requeue it with process-reports %s',
+                        report.id, report.id,
+                    )
+    return jsonify(_one(report.id, user.id)), 201 if created else 200
 
 
 @bp.get('/reports')

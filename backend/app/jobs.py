@@ -5,6 +5,7 @@ import logging
 import os
 import sys
 import time
+import uuid
 from contextlib import contextmanager, nullcontext
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -13,14 +14,14 @@ import tempfile
 from flask import current_app, has_app_context
 from geoalchemy2 import Geography, Geometry
 from geoalchemy2.elements import WKTElement
-from sqlalchemy import cast, func
+from sqlalchemy import and_, cast, func, or_, update
 from sqlalchemy.orm import joinedload
 from werkzeug.security import check_password_hash
 
 from .duplicate_service import OPEN_STATUSES, save_suggestions
 from .extensions import db
 from .hotspot_service import recompute_hotspots
-from .models import Category, Report, User, EmailVerificationToken
+from .models import Category, CapturePhoto, Report, User, EmailVerificationToken
 from .email_service import send_temporary_password, send_email_verification
 from .storage import download_photo
 
@@ -169,6 +170,167 @@ def _refresh_hotspots_if_due():
     except Exception:
         logger.exception('Hotspot refresh failed')
         db.session.rollback()
+
+
+def process_new_capture(capture_id):
+    """Privately infer a category for a retained capture without creating a report."""
+    with app_context():
+        now = datetime.now(timezone.utc)
+        lease_cutoff = now - timedelta(minutes=10)
+        processing_token = uuid.uuid4().hex
+        claimed = db.session.execute(
+            update(CapturePhoto)
+            .where(CapturePhoto.id == capture_id)
+            .where(or_(
+                CapturePhoto.processing_status.in_(('pending', 'failed')),
+                and_(
+                    CapturePhoto.processing_status == 'processing',
+                    or_(
+                        CapturePhoto.processing_started_at.is_(None),
+                        CapturePhoto.processing_started_at <= lease_cutoff,
+                    ),
+                ),
+            ))
+            .values(
+                processing_status='processing',
+                processing_attempts=CapturePhoto.processing_attempts + 1,
+                processing_error=None,
+                processing_started_at=now,
+                processing_token=processing_token,
+                processed_at=None,
+            )
+        )
+        db.session.commit()
+
+        if claimed.rowcount != 1:
+            capture = db.session.get(CapturePhoto, capture_id)
+            if capture is None:
+                logger.warning('process_new_capture: capture %s no longer exists', capture_id)
+                return {'skipped': 'capture not found'}
+            return {'skipped': f'already {capture.processing_status}'}
+
+        capture = db.session.get(CapturePhoto, capture_id)
+        if capture is None:
+            logger.warning('process_new_capture: capture %s no longer exists', capture_id)
+            return {'skipped': 'capture not found'}
+
+        def finish_if_owned(**values):
+            updated = db.session.execute(
+                update(CapturePhoto)
+                .where(CapturePhoto.id == capture_id)
+                .where(CapturePhoto.processing_status == 'processing')
+                .where(CapturePhoto.processing_token == processing_token)
+                .values(**values)
+            )
+            db.session.commit()
+            return updated.rowcount == 1
+
+        try:
+            classify = load_hook('AI_CLASSIFIER')
+            if not classify:
+                owned = finish_if_owned(
+                    processing_status='failed',
+                    processing_error='AI_CLASSIFIER is not configured',
+                    processing_started_at=None,
+                    processing_token=None,
+                    processed_at=datetime.now(timezone.utc),
+                )
+                return (
+                    {'note': 'no AI functions configured'}
+                    if owned else
+                    {'skipped': 'processing lease lost'}
+                )
+
+            try:
+                if current_app.config['STORAGE_BACKEND'] == 'azure':
+                    suffix = Path(capture.photo_path).suffix
+                    with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as photo:
+                        photo = photo.name
+                    try:
+                        download_photo(capture.photo_path, photo)
+                        result = classify(photo)
+                    finally:
+                        os.unlink(photo)
+                else:
+                    photo = os.path.join(
+                        current_app.config['UPLOAD_FOLDER'],
+                        capture.photo_path,
+                    )
+                    result = classify(photo)
+            except Exception:
+                raise
+
+            try:
+                category_id = _category_id(result)
+                confidence = float(result['confidence'])
+            except (TypeError, KeyError, ValueError, AttributeError):
+                owned = finish_if_owned(
+                    processing_status='processed',
+                    ai_category_id=None,
+                    ai_confidence=None,
+                    ai_class_name=None,
+                    processing_error=None,
+                    processing_started_at=None,
+                    processing_token=None,
+                    processed_at=datetime.now(timezone.utc),
+                )
+                return (
+                    {'classifier': 'ignored: unusable result'}
+                    if owned else
+                    {'skipped': 'processing lease lost'}
+                )
+
+            if category_id is None or not 0 <= confidence <= 1 or db.session.get(Category, category_id) is None:
+                owned = finish_if_owned(
+                    processing_status='processed',
+                    ai_category_id=None,
+                    ai_confidence=None,
+                    ai_class_name=None,
+                    processing_error=None,
+                    processing_started_at=None,
+                    processing_token=None,
+                    processed_at=datetime.now(timezone.utc),
+                )
+                return (
+                    {'classifier': 'ignored: out of range'}
+                    if owned else
+                    {'skipped': 'processing lease lost'}
+                )
+
+            class_name = result.get('class_name')
+            owned = finish_if_owned(
+                processing_status='processed',
+                ai_category_id=category_id,
+                ai_confidence=confidence,
+                ai_class_name=str(class_name)[:100] if class_name else None,
+                processing_error=None,
+                processing_started_at=None,
+                processing_token=None,
+                processed_at=datetime.now(timezone.utc),
+            )
+            return (
+                {'classifier': 'saved'}
+                if owned else
+                {'skipped': 'processing lease lost'}
+            )
+        except Exception as exc:
+            db.session.rollback()
+            logger.exception('Private capture inference failed for capture %s', capture_id)
+            try:
+                finish_if_owned(
+                    processing_status='failed',
+                    processing_error=str(exc)[:500],
+                    processing_started_at=None,
+                    processing_token=None,
+                    processed_at=datetime.now(timezone.utc),
+                )
+            except Exception:
+                db.session.rollback()
+                logger.exception(
+                    'Could not record private capture inference failure for capture %s',
+                    capture_id,
+                )
+            raise exc.with_traceback(exc.__traceback__)
 
 
 def process_new_report(report_id):

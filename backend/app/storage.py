@@ -29,8 +29,8 @@ def photo_extension(file_storage):
     return None
 
 
-def _validate_photo_path(rel):
-    """Reject unsafe or unexpected report photo paths."""
+def validate_photo_path(rel, allowed_namespaces=('reports', 'captures')):
+    """Reject unsafe or unsupported photo paths."""
     if not isinstance(rel, str) or '\x00' in rel or '\\' in rel:
         raise ValueError('Invalid photo path.')
 
@@ -38,13 +38,19 @@ def _validate_photo_path(rel):
 
     if (
         len(parts) != 2
-        or parts[0] != 'reports'
+        or parts[0] not in allowed_namespaces
         or parts[1] in {'', '.', '..'}
+        or any(char.isspace() for char in parts[1])
+        or ':' in parts[1]
         or PurePosixPath(rel).is_absolute()
     ):
         raise ValueError('Invalid photo path.')
 
     return rel
+
+
+def _validate_photo_path(rel):
+    return validate_photo_path(rel)
 
 
 def _blob_client(rel):
@@ -68,12 +74,14 @@ def _blob_client(rel):
     )
 
 
-def save_photo(file_storage, ext):
+def save_photo(file_storage, ext, namespace='reports'):
     """Saves a photo locally or in Azure and returns its relative database path."""
     if ext not in CONTENT_TYPES:
         raise ValueError('Unsupported photo extension.')
+    if namespace not in {'reports', 'captures'}:
+        raise ValueError('Unsupported photo namespace.')
 
-    rel = f'reports/{uuid.uuid4().hex}.{ext}'
+    rel = f'{namespace}/{uuid.uuid4().hex}.{ext}'
 
     if current_app.config['STORAGE_BACKEND'] == 'azure':
         blob = _blob_client(rel)

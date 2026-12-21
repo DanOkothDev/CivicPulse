@@ -296,6 +296,23 @@ export const api = {
     },
   },
 
+  captures: {
+    listDrafts() {
+      return request('/captures/drafts');
+    },
+
+    getDraft(id) {
+      return request(`/captures/drafts/${id}`);
+    },
+
+    submitDraft(id, data) {
+      return request(`/reports/drafts/${id}/submit`, {
+        method: 'POST',
+        body: JSON.stringify(data),
+      });
+    },
+  },
+
   prioritization: {
     list(params = {}) {
       return request(`/prioritization/reports${queryString(params)}`);

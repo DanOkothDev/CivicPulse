@@ -248,6 +248,72 @@ class Report(db.Model):
         db.Index('ix_reports_county_status', 'county_id', 'status', 'created_at'),
         db.Index('ix_reports_department', 'department_id'),
         db.UniqueConstraint('created_by', 'civicai_request_id', name='uq_report_civicai_request'),
+        db.UniqueConstraint('id', 'created_by', name='uq_reports_id_creator'),
+    )
+
+
+class CapturePhoto(db.Model):
+    __tablename__ = 'capture_photos'
+    id = db.Column(db.Integer, primary_key=True)
+    # Account deletion pseudonymizes the existing User row. RESTRICT also protects
+    # retained captures if an administrative hard-delete is attempted.
+    resident_id = db.Column(db.Integer, db.ForeignKey('users.id', name='fk_capture_resident', ondelete='RESTRICT'), nullable=False)
+    capture_uuid = db.Column(db.String(36), nullable=False)
+    photo_path = db.Column(db.String(255), nullable=False)
+    captured_at = db.Column(db.DateTime(timezone=True), nullable=False)
+    latitude = db.Column(db.Float)
+    longitude = db.Column(db.Float)
+    accuracy = db.Column(db.Float)
+    created_at = db.Column(db.DateTime(timezone=True), default=now, server_default=func.now(), nullable=False)
+    resident = db.relationship('User')
+    draft = db.relationship('ReportDraft', back_populates='capture', uselist=False)
+    processing_status = db.Column(db.String(20), nullable=False, default='pending', server_default='pending')
+    processing_attempts = db.Column(db.Integer, nullable=False, default=0, server_default='0')
+    processing_error = db.Column(db.String(500))
+    processing_started_at = db.Column(db.DateTime(timezone=True))
+    processing_token = db.Column(db.String(36))
+    processed_at = db.Column(db.DateTime(timezone=True))
+    ai_category_id = db.Column(db.Integer, db.ForeignKey('categories.id', name='fk_capture_ai_category'))
+    ai_class_name = db.Column(db.String(100))
+    ai_confidence = db.Column(db.Float)
+    __table_args__ = (
+        db.UniqueConstraint('resident_id', 'capture_uuid', name='uq_capture_resident_uuid'),
+        db.UniqueConstraint('photo_path', name='uq_capture_photo_path'),
+        db.UniqueConstraint('id', 'resident_id', name='uq_capture_id_resident'),
+        db.CheckConstraint('(latitude IS NULL OR latitude BETWEEN -90 AND 90) AND (longitude IS NULL OR longitude BETWEEN -180 AND 180)', name='ck_capture_coordinates'),
+        db.CheckConstraint('accuracy IS NULL OR accuracy >= 0', name='ck_capture_accuracy_nonnegative'),
+        db.CheckConstraint('processing_attempts >= 0', name='ck_capture_attempts_nonnegative'),
+        db.CheckConstraint('ai_confidence IS NULL OR ai_confidence BETWEEN 0 AND 1', name='ck_capture_ai_confidence'),
+        db.CheckConstraint("processing_status IN ('pending', 'processing', 'processed', 'failed')", name='ck_capture_processing_status'),
+        db.Index('ix_capture_processing', 'processing_status', 'created_at'),
+    )
+
+
+class ReportDraft(db.Model):
+    __tablename__ = 'report_drafts'
+    id = db.Column(db.Integer, primary_key=True)
+    resident_id = db.Column(db.Integer, db.ForeignKey('users.id', name='fk_report_draft_resident', ondelete='RESTRICT'), nullable=False)
+    capture_id = db.Column(db.Integer, nullable=False)
+    category_id = db.Column(db.Integer, db.ForeignKey('categories.id', name='fk_report_draft_category'))
+    description = db.Column(db.String(500))
+    address = db.Column(db.String(255))
+    landmark = db.Column(db.String(120))
+    status = db.Column(db.String(20), nullable=False, default='reviewable', server_default='reviewable')
+    report_id = db.Column(db.Integer)
+    created_at = db.Column(db.DateTime(timezone=True), default=now, server_default=func.now(), nullable=False)
+    expires_at = db.Column(db.DateTime(timezone=True), nullable=False)
+    resident = db.relationship('User', overlaps='draft')
+    capture = db.relationship('CapturePhoto', back_populates='draft', foreign_keys=[capture_id])
+    category = db.relationship('Category')
+    report = db.relationship('Report', foreign_keys=[report_id])
+    __table_args__ = (
+        db.CheckConstraint("status IN ('reviewable', 'expired', 'submitted')", name='ck_report_drafts_status'),
+        db.CheckConstraint("(status IN ('reviewable', 'expired') AND report_id IS NULL) OR (status = 'submitted' AND report_id IS NOT NULL)", name='ck_report_drafts_report_state'),
+        db.ForeignKeyConstraint(['capture_id', 'resident_id'], ['capture_photos.id', 'capture_photos.resident_id'], name='fk_report_draft_capture_resident', ondelete='RESTRICT'),
+        db.ForeignKeyConstraint(['report_id', 'resident_id'], ['reports.id', 'reports.created_by'], name='fk_report_draft_report_resident', ondelete='RESTRICT'),
+        db.UniqueConstraint('capture_id', name='uq_report_draft_capture'),
+        db.UniqueConstraint('report_id', name='uq_report_draft_report'),
+        db.Index('ix_report_drafts_resident_expiry', 'resident_id', 'status', 'expires_at'),
     )
 
 
