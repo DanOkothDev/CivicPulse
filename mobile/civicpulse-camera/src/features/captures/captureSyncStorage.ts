@@ -30,6 +30,8 @@ export type CaptureSyncRow = {
   last_sync_error: string | null;
   draft_id: number | null;
   draft_expires_at: string | null;
+  report_id: number | null;
+  report_status: string | null;
 };
 
 function requireAccountUserId(accountUserId: number): void {
@@ -51,6 +53,8 @@ export async function ensureCaptureSyncSchema(
     ['last_sync_error', 'TEXT'],
     ['draft_id', 'INTEGER'],
     ['draft_expires_at', 'TEXT'],
+    ['report_id', 'INTEGER'],
+    ['report_status', 'TEXT'],
   ];
 
   for (const [name, definition] of additions) {
@@ -74,7 +78,7 @@ export async function selectPendingCaptureRows(
     `SELECT capture_id, captured_at, latitude, longitude, accuracy,
             location_status, photo_uri, sync_status, account_user_id,
             upload_attempt_count, upload_started_at, last_sync_error,
-            draft_id, draft_expires_at
+            draft_id, draft_expires_at, report_id, report_status
      FROM captures
      WHERE account_user_id = ? AND sync_status = 'pending'
      ORDER BY captured_at ASC`,
@@ -134,6 +138,41 @@ export async function markCaptureUploadedRow(
     draftExpiresAt,
     captureId,
     accountUserId,
+  );
+}
+
+export async function markCaptureSubmittedRow(
+  database: CaptureSyncDatabase,
+  captureId: string,
+  accountUserId: number,
+  draftId: number,
+  reportId: number,
+  reportStatus: string,
+): Promise<boolean> {
+  requireAccountUserId(accountUserId);
+  if (!Number.isSafeInteger(draftId) || draftId < 1) {
+    throw new Error('The report draft ID is invalid.');
+  }
+  if (!Number.isSafeInteger(reportId) || reportId < 1) {
+    throw new Error('The report ID is invalid.');
+  }
+  if (typeof reportStatus !== 'string' || reportStatus.trim().length === 0) {
+    throw new Error('The report status is invalid.');
+  }
+  return updateInTransaction(
+    database,
+    `UPDATE captures
+     SET report_id = ?, report_status = ?
+     WHERE capture_id = ? AND account_user_id = ? AND sync_status = 'uploaded'
+       AND draft_id = ?
+       AND (report_id IS NULL OR (report_id = ? AND report_status = ?))`,
+    reportId,
+    reportStatus,
+    captureId,
+    accountUserId,
+    draftId,
+    reportId,
+    reportStatus,
   );
 }
 
@@ -212,6 +251,9 @@ export async function retryFailedCaptureRows(
   captureId?: string,
 ): Promise<number> {
   requireAccountUserId(accountUserId);
+  if (captureId !== undefined && !captureId.trim()) {
+    throw new Error('Capture ID must not be empty.');
+  }
   const failedRows = captureId === undefined
     ? await database.getAllAsync<{ capture_id: string }>(
       `SELECT capture_id FROM captures

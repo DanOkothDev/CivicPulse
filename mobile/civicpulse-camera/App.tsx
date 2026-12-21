@@ -8,18 +8,25 @@ import {
   claimPendingCapture,
   getPendingCaptureCount,
   getPendingCaptures,
+  getStoredCapture,
   getCaptureSyncSummary,
   getUnboundCaptureCount,
   initializeCaptureStorage,
   markCaptureFailed,
+  markCaptureSubmitted,
   markCaptureUploaded,
   recoverInterruptedUploads,
   returnCaptureToPending,
+  deleteCapturePhotoAfterSubmission,
   retryFailedCapture,
   retryFailedCaptures,
   saveCapture,
 } from './src/features/captures/captureStorage';
 import MyCapturesScreen from './src/features/captures/MyCapturesScreen';
+import {
+  CaptureReportSubmissionService,
+  type CaptureReportSubmissionFields,
+} from './src/features/captures/captureReportSubmissionService';
 import ClaimCapturesScreen from './src/features/captures/ClaimCapturesScreen';
 import { CaptureSyncService, type CaptureSyncSnapshot } from './src/features/captures/captureSyncService';
 import SignInScreen from './src/features/auth/SignInScreen';
@@ -27,6 +34,13 @@ import { AuthService, AuthSessionError } from './src/features/auth/authService';
 import type { AuthSession } from './src/features/auth/authService';
 import { secureTokenStorage } from './src/features/auth/secureTokenStorage';
 import { api } from './src/services/apiClient';
+
+function isUnauthorized(error: unknown): boolean {
+  return typeof error === 'object'
+    && error !== null
+    && 'status' in error
+    && error.status === 401;
+}
 
 export default function App() {
   const [screen, setScreen] = useState<'home' | 'camera' | 'gallery' | 'sign-in' | 'claim'>('home');
@@ -69,6 +83,18 @@ export default function App() {
     api: api.captures,
     network: Network,
     appState: AppState,
+  }), []);
+  const captureReportSubmissionService = useMemo(() => new CaptureReportSubmissionService({
+    storage: {
+      getCapture: getStoredCapture,
+      markCaptureSubmitted,
+      deletePhotoAfterSubmission: deleteCapturePhotoAfterSubmission,
+    },
+    api: api.captures,
+    isSessionCurrent: (candidate) => (
+      sessionRef.current?.user.id === candidate.user.id
+      && sessionRef.current.token === candidate.token
+    ),
   }), []);
   const accountUserId = session?.user.id ?? null;
 
@@ -219,7 +245,7 @@ export default function App() {
   async function signOut(): Promise<void> {
     const previousSession = sessionRef.current;
     setSigningOut(true);
-    captureSyncService.setSession(null);
+    applySession(null);
     try {
       await authService.signOut();
       applySession(null);
@@ -232,7 +258,7 @@ export default function App() {
         setNotice('Signed out. Your captures remain saved; their count is temporarily unavailable.');
       }
     } catch (error) {
-      captureSyncService.setSession(previousSession);
+      applySession(previousSession);
       setAuthMessage(error instanceof Error
         ? `Could not securely sign out: ${error.message}`
         : 'Could not securely sign out. Please try again.');
@@ -256,6 +282,24 @@ export default function App() {
     if (!sessionRef.current) throw new Error('Sign in again before retrying this upload.');
     const result = await captureSyncService.retryFailedCapture(captureId);
     if (!result) throw new Error('The capture could not be retried for the current resident account.');
+  }
+
+  async function submitGalleryCapture(
+    captureId: string,
+    fields: CaptureReportSubmissionFields,
+  ) {
+    const currentSession = sessionRef.current;
+    if (!currentSession) {
+      throw new Error('Sign in as the capture owner before submitting this report.');
+    }
+    try {
+      return await captureReportSubmissionService.submitCapture(currentSession, captureId, fields);
+    } catch (error) {
+      if (isUnauthorized(error) && sessionRef.current?.token === currentSession.token) {
+        await retryAuthentication();
+      }
+      throw error;
+    }
   }
 
   const activeSyncSnapshot = syncSnapshot.accountUserId === accountUserId
@@ -313,6 +357,8 @@ export default function App() {
             accountUserId={accountUserId}
             syncRevision={syncRevision}
             onRetryCapture={retryGalleryCapture}
+            onLoadReportCategories={() => api.categories.list()}
+            onSubmitCapture={submitGalleryCapture}
             onBack={() => setScreen('camera')}
           />
         )}

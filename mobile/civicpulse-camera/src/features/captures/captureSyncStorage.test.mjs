@@ -4,6 +4,7 @@ import {
   claimPendingCaptureRow,
   ensureCaptureSyncSchema,
   markCaptureFailedRow,
+  markCaptureSubmittedRow,
   markCaptureUploadedRow,
   recoverStaleUploadRows,
   returnCaptureToPendingRow,
@@ -103,6 +104,19 @@ function createDatabase(initialRows, columns = [...initialColumns]) {
               row.upload_started_at = null;
               row.last_sync_error = null;
             });
+          } else if (query.startsWith('update captures set report_id = ?')) {
+            selected = transactionRows.filter((row) => (
+              row.capture_id === parameters[2]
+              && row.account_user_id === parameters[3]
+              && row.sync_status === 'uploaded'
+              && row.draft_id === parameters[4]
+              && (row.report_id === null
+                || (row.report_id === parameters[5] && row.report_status === parameters[6]))
+            ));
+            selected.forEach((row) => {
+              row.report_id = parameters[0];
+              row.report_status = parameters[1];
+            });
           } else if (query.startsWith("update captures set sync_status = 'pending'") && query.includes("sync_status = 'uploading'") && !query.includes('upload_started_at < ?')) {
             selected = transactionRows.filter((row) => (
               row.capture_id === parameters[1]
@@ -186,6 +200,8 @@ function row(captureId, owner, syncStatus, overrides = {}) {
     last_sync_error: null,
     draft_id: null,
     draft_expires_at: null,
+    report_id: null,
+    report_status: null,
     ...overrides,
   };
 }
@@ -198,10 +214,12 @@ describe('capture sync SQLite operations', () => {
     await ensureCaptureSyncSchema(database);
 
     assert.deepEqual(database.rows[0], original);
-    assert.equal(database.statements.filter((sql) => sql.includes('ALTER TABLE')).length, 5);
+    assert.equal(database.statements.filter((sql) => sql.includes('ALTER TABLE')).length, 7);
     assert.equal(database.statements.filter((sql) => sql.includes('CREATE INDEX')).length, 2);
     assert.ok(database.statements.some((sql) => sql.includes('ADD COLUMN draft_id INTEGER')));
     assert.ok(database.statements.some((sql) => sql.includes('ADD COLUMN draft_expires_at TEXT')));
+    assert.ok(database.statements.some((sql) => sql.includes('ADD COLUMN report_id INTEGER')));
+    assert.ok(database.statements.some((sql) => sql.includes('ADD COLUMN report_status TEXT')));
   });
 
   it('preserves existing capture and sync metadata when adding draft columns', async () => {
@@ -224,6 +242,30 @@ describe('capture sync SQLite operations', () => {
     assert.ok(database.schemaColumns.includes('draft_expires_at'));
   });
 
+  it('preserves an existing report receipt during schema initialization', async () => {
+    const original = row('submitted', 12, 'uploaded', {
+      draft_id: 73,
+      draft_expires_at: '2026-12-22T10:00:00.000Z',
+      report_id: 126,
+      report_status: 'reported',
+    });
+    const database = createDatabase([original], [
+      ...initialColumns,
+      'upload_attempt_count',
+      'upload_started_at',
+      'last_sync_error',
+      'draft_id',
+      'draft_expires_at',
+      'report_id',
+      'report_status',
+    ]);
+
+    await ensureCaptureSyncSchema(database);
+
+    assert.deepEqual(database.rows[0], original);
+    assert.equal(database.statements.filter((sql) => sql.includes('ALTER TABLE')).length, 0);
+  });
+
   it('is safe when either or both draft columns already exist', async () => {
     const expiry = '2026-12-22T10:00:00.000Z';
     const cases = [
@@ -243,6 +285,8 @@ describe('capture sync SQLite operations', () => {
         'upload_started_at',
         'last_sync_error',
         ...testCase.columns,
+        'report_id',
+        'report_status',
       ]);
 
       await ensureCaptureSyncSchema(database);
@@ -309,6 +353,27 @@ describe('capture sync SQLite operations', () => {
     assertAccountScopedUpdates(database);
   });
 
+  it('persists report receipts only for the uploaded capture owner and matching draft', async () => {
+    const database = createDatabase([
+      row('mine', 12, 'uploaded', { draft_id: 73 }),
+      row('other', 19, 'uploaded', { draft_id: 73 }),
+      row('pending', 12, 'pending', { draft_id: 73 }),
+    ]);
+
+    assert.equal(await markCaptureSubmittedRow(database, 'mine', 19, 73, 126, 'reported'), false);
+    assert.equal(await markCaptureSubmittedRow(database, 'mine', 12, 74, 126, 'reported'), false);
+    assert.equal(await markCaptureSubmittedRow(database, 'pending', 12, 73, 126, 'reported'), false);
+    assert.equal(await markCaptureSubmittedRow(database, 'mine', 12, 73, 126, 'reported'), true);
+    assert.equal(await markCaptureSubmittedRow(database, 'mine', 12, 73, 126, 'reported'), true);
+    assert.equal(await markCaptureSubmittedRow(database, 'mine', 12, 73, 127, 'reported'), false);
+    assert.equal(await markCaptureSubmittedRow(database, 'mine', 12, 73, 126, 'in_progress'), false);
+    assert.equal(database.rows[0].report_id, 126);
+    assert.equal(database.rows[0].report_status, 'reported');
+    assert.equal(database.rows[1].report_id, null);
+    assert.equal(database.rows[2].report_id, null);
+    assertAccountScopedUpdates(database);
+  });
+
   it('returns transient failures to pending and marks permanent failures for attention', async () => {
     const database = createDatabase([
       row('network', 12, 'uploading'),
@@ -360,5 +425,21 @@ describe('capture sync SQLite operations', () => {
     assert.equal(database.rows[2].sync_status, 'failed');
     assert.equal(database.rows[3].sync_status, 'uploaded');
     assertAccountScopedUpdates(database);
+  });
+
+  it('rejects empty capture IDs for targeted failed-capture retries', async () => {
+    const database = createDatabase([
+      row('mine', 12, 'failed'),
+    ]);
+
+    await assert.rejects(
+      retryFailedCaptureRows(database, 12, ''),
+      /Capture ID must not be empty/,
+    );
+    await assert.rejects(
+      retryFailedCaptureRows(database, 12, '   '),
+      /Capture ID must not be empty/,
+    );
+    assert.equal(database.rows[0].sync_status, 'failed');
   });
 });

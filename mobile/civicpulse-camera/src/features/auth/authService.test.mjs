@@ -34,6 +34,43 @@ function harness({ savedToken = null, loginResult, currentUser, loginError, curr
   return { service: new AuthService(api, tokenStorage), calls };
 }
 
+function deferred() {
+  let resolve;
+  let reject;
+  const promise = new Promise((resolvePromise, rejectPromise) => {
+    resolve = resolvePromise;
+    reject = rejectPromise;
+  });
+  return { promise, resolve, reject };
+}
+
+function concurrentHarness({ savedToken = null, login, getCurrentUser }) {
+  const state = { token: savedToken };
+  const calls = { login: [], currentUser: [], saved: [], removed: 0 };
+  const api = {
+    async login(...args) {
+      calls.login.push(args);
+      return login(...args);
+    },
+    async getCurrentUser(token) {
+      calls.currentUser.push(token);
+      return getCurrentUser(token);
+    },
+  };
+  const tokenStorage = {
+    async get() { return state.token; },
+    async set(token) {
+      calls.saved.push(token);
+      state.token = token;
+    },
+    async remove() {
+      calls.removed += 1;
+      state.token = null;
+    },
+  };
+  return { service: new AuthService(api, tokenStorage), calls, state };
+}
+
 describe('resident authentication', () => {
   it('authenticates against the backend and persists only the verified token', async () => {
     const { service, calls } = harness();
@@ -130,6 +167,234 @@ describe('resident authentication', () => {
 
     assert.equal(calls.removed, 1);
     assert.deepEqual(offlineCapture, captureSnapshot);
+  });
+
+  it('does not let an older restoration replace a newer sign-in session', async () => {
+    const oldValidation = deferred();
+    const oldValidationStarted = deferred();
+    const { service, state } = concurrentHarness({
+      savedToken: 'old.jwt.token',
+      login: async () => ({ token: 'new.jwt.token', user: resident }),
+      getCurrentUser: (token) => {
+        if (token === 'old.jwt.token') {
+          oldValidationStarted.resolve();
+          return oldValidation.promise;
+        }
+        return Promise.resolve(resident);
+      },
+    });
+
+    const restoration = service.restoreSession();
+    await oldValidationStarted.promise;
+    const signedIn = await service.signIn('resident@example.test', 'secret');
+    oldValidation.resolve(resident);
+
+    assert.equal(signedIn.token, 'new.jwt.token');
+    assert.equal((await restoration)?.token, 'new.jwt.token');
+    assert.equal(state.token, 'new.jwt.token');
+  });
+
+  it('does not remove a newer sign-in token when an older restoration receives 401', async () => {
+    const oldValidation = deferred();
+    const oldValidationStarted = deferred();
+    const { service, calls, state } = concurrentHarness({
+      savedToken: 'old.jwt.token',
+      login: async () => ({ token: 'new.jwt.token', user: resident }),
+      getCurrentUser: (token) => {
+        if (token === 'old.jwt.token') {
+          oldValidationStarted.resolve();
+          return oldValidation.promise;
+        }
+        return Promise.resolve(resident);
+      },
+    });
+
+    const restoration = service.restoreSession();
+    await oldValidationStarted.promise;
+    await service.signIn('resident@example.test', 'secret');
+    oldValidation.reject(new ApiError('Token expired', 401, 'token_expired'));
+
+    assert.equal((await restoration)?.token, 'new.jwt.token');
+    assert.equal(state.token, 'new.jwt.token');
+    assert.equal(calls.removed, 0);
+  });
+
+  it('does not return a restored session after sign-out supersedes restoration', async () => {
+    const validation = deferred();
+    const validationStarted = deferred();
+    const { service, calls, state } = concurrentHarness({
+      savedToken: 'resident.jwt.token',
+      login: async () => ({ token: 'unused.jwt.token', user: resident }),
+      getCurrentUser: () => {
+        validationStarted.resolve();
+        return validation.promise;
+      },
+    });
+
+    const restoration = service.restoreSession();
+    await validationStarted.promise;
+    await service.signOut();
+    validation.resolve(resident);
+
+    assert.equal(await restoration, null);
+    assert.equal(state.token, null);
+    assert.equal(calls.removed, 1);
+  });
+
+  it('lets the newest concurrent sign-in own the saved token', async () => {
+    const firstLogin = deferred();
+    const secondLogin = deferred();
+    const { service, state } = concurrentHarness({
+      login: (email) => (email === 'first@example.test' ? firstLogin.promise : secondLogin.promise),
+      getCurrentUser: async () => resident,
+    });
+
+    const firstSignIn = service.signIn('first@example.test', 'secret');
+    const secondSignIn = service.signIn('second@example.test', 'secret');
+    secondLogin.resolve({ token: 'second.jwt.token', user: resident });
+    await secondSignIn;
+    firstLogin.resolve({ token: 'first.jwt.token', user: resident });
+
+    await assert.rejects(firstSignIn, { code: 'operation_superseded' });
+    assert.equal(state.token, 'second.jwt.token');
+  });
+
+  it('serializes sign-out behind an in-flight token save and rejects the stale sign-in', async () => {
+    const tokenSave = deferred();
+    const tokenSaveStarted = deferred();
+    const state = { token: null };
+    const api = {
+      async login() {
+        return { token: 'sign-in.jwt.token', user: resident };
+      },
+      async getCurrentUser() {
+        return resident;
+      },
+    };
+    const tokenStorage = {
+      async get() { return state.token; },
+      async set(token) {
+        tokenSaveStarted.resolve();
+        await tokenSave.promise;
+        state.token = token;
+      },
+      async remove() { state.token = null; },
+    };
+    const service = new AuthService(api, tokenStorage);
+
+    const signIn = service.signIn('resident@example.test', 'secret');
+    await tokenSaveStarted.promise;
+    const signOut = service.signOut();
+    tokenSave.resolve();
+
+    await assert.rejects(signIn, { code: 'operation_superseded' });
+    await signOut;
+    assert.equal(state.token, null);
+  });
+
+  it('does not restore the session when a refresh completes after sign-out', async () => {
+    const refreshValidation = deferred();
+    const refreshStarted = deferred();
+    let validationCount = 0;
+    const { service, state } = concurrentHarness({
+      savedToken: 'resident.jwt.token',
+      login: async () => ({ token: 'unused.jwt.token', user: resident }),
+      getCurrentUser: () => {
+        validationCount += 1;
+        if (validationCount === 1) return Promise.resolve(resident);
+        refreshStarted.resolve();
+        return refreshValidation.promise;
+      },
+    });
+
+    await service.restoreSession();
+    const refresh = service.refreshSession('resident.jwt.token');
+    await refreshStarted.promise;
+    await service.signOut();
+    refreshValidation.resolve(resident);
+
+    await assert.rejects(refresh, { code: 'operation_superseded' });
+    assert.equal(state.token, null);
+  });
+
+  it('does not record a refresh result after a different account signs in', async () => {
+    const refreshValidation = deferred();
+    const refreshStarted = deferred();
+    const otherResident = { ...resident, id: 18, name: 'Another Resident' };
+    let oldTokenValidations = 0;
+    const { service, state } = concurrentHarness({
+      savedToken: 'resident-a.jwt.token',
+      login: async () => ({ token: 'resident-b.jwt.token', user: otherResident }),
+      getCurrentUser: (token) => {
+        if (token === 'resident-a.jwt.token') {
+          oldTokenValidations += 1;
+          if (oldTokenValidations === 1) return Promise.resolve(resident);
+          refreshStarted.resolve();
+          return refreshValidation.promise;
+        }
+        return Promise.resolve(otherResident);
+      },
+    });
+
+    await service.restoreSession();
+    const refresh = service.refreshSession('resident-a.jwt.token');
+    await refreshStarted.promise;
+    const signedIn = await service.signIn('other@example.test', 'secret');
+    refreshValidation.resolve(resident);
+
+    await assert.rejects(refresh, { code: 'operation_superseded' });
+    assert.equal(signedIn.token, 'resident-b.jwt.token');
+    assert.equal(state.token, 'resident-b.jwt.token');
+    assert.equal((await service.refreshSession('resident-b.jwt.token')).user.id, otherResident.id);
+  });
+
+  it('refreshes the currently authenticated session normally', async () => {
+    const refreshedResident = { ...resident, name: 'Updated Resident' };
+    let validationCount = 0;
+    const { service } = concurrentHarness({
+      savedToken: 'resident.jwt.token',
+      login: async () => ({ token: 'unused.jwt.token', user: resident }),
+      getCurrentUser: () => {
+        validationCount += 1;
+        return Promise.resolve(validationCount === 1 ? resident : refreshedResident);
+      },
+    });
+
+    await service.restoreSession();
+    const refreshed = await service.refreshSession('resident.jwt.token');
+
+    assert.equal(refreshed.token, 'resident.jwt.token');
+    assert.equal(refreshed.user.name, 'Updated Resident');
+  });
+
+  it('does not let an older failed refresh remove a token after a newer refresh succeeds', async () => {
+    const failedValidation = deferred();
+    const failedValidationStarted = deferred();
+    let validationCount = 0;
+    const { service, calls, state } = concurrentHarness({
+      savedToken: 'resident.jwt.token',
+      login: async () => ({ token: 'unused.jwt.token', user: resident }),
+      getCurrentUser: () => {
+        validationCount += 1;
+        if (validationCount === 1) return Promise.resolve(resident);
+        if (validationCount === 2) {
+          failedValidationStarted.resolve();
+          return failedValidation.promise;
+        }
+        return Promise.resolve(resident);
+      },
+    });
+
+    await service.restoreSession();
+    const failedRefresh = service.refreshSession('resident.jwt.token');
+    await failedValidationStarted.promise;
+    const successfulRefresh = await service.refreshSession('resident.jwt.token');
+    failedValidation.reject(new ApiError('Token expired', 401, 'token_expired'));
+
+    assert.equal(successfulRefresh.token, 'resident.jwt.token');
+    await assert.rejects(failedRefresh, { code: 'operation_superseded' });
+    assert.equal(state.token, 'resident.jwt.token');
+    assert.equal(calls.removed, 0);
   });
 });
 
