@@ -11,7 +11,7 @@ import pytest
 
 from app.extensions import db
 from app.models import (
-    ClassificationFeedback, CapturePhoto, Report, ReportDraft, StatusEvent, User,
+    Category, ClassificationFeedback, CapturePhoto, Report, ReportDraft, StatusEvent, User,
 )
 
 JPEG = b'\xff\xd8\xff\xe0' + b'capture-test-bytes'
@@ -98,11 +98,27 @@ def test_capture_draft_is_visible_to_its_owner_until_expiry(client, app, residen
     created = upload(client, resident_auth)
     assert created.status_code == 201
 
+    with app.app_context():
+        capture = CapturePhoto.query.one()
+        ai_category = Category.query.order_by(Category.id).first()
+        capture.ai_category_id = ai_category.id
+        capture.ai_class_name = 'road_damage'
+        capture.ai_confidence = 0.91
+        ai_category_id = ai_category.id
+        ai_category_name = ai_category.name
+        db.session.commit()
+
     response = client.get('/api/v1/captures/drafts', headers=resident_auth)
     assert response.status_code == 200
     assert len(response.json['items']) == 1
     assert response.json['items'][0]['capture_id'] == created.json['capture_id']
     assert response.json['items'][0]['expires_at']
+    assert response.json['items'][0]['accuracy'] == 4.5
+    assert response.json['items'][0]['ai_category'] == {
+        'id': ai_category_id, 'name': ai_category_name,
+    }
+    assert response.json['items'][0]['ai_class_name'] == 'road_damage'
+    assert response.json['items'][0]['ai_confidence'] == 0.91
 
     draft_id = response.json['items'][0]['id']
     assert client.get(

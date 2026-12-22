@@ -9,7 +9,7 @@
     "ios": "expo start --ios",
     "web": "expo start --web",
     "typecheck": "tsc --noEmit",
-    "test": "node --test src/features/auth/authService.test.mjs src/services/captureApiClient.test.mjs src/features/captures/captureOwnership.test.mjs src/features/captures/captureSyncStorage.test.mjs src/features/captures/captureSyncService.test.mjs src/features/captures/captureReportSubmissionService.test.mjs"
+    "test": "node --test src/features/auth/authService.test.mjs src/services/captureApiClient.test.mjs src/features/navigation/residentNavigation.test.mjs src/features/captures/captureOwnership.test.mjs src/features/captures/captureSyncStorage.test.mjs src/features/captures/captureSyncService.test.mjs src/features/captures/captureReportSubmissionService.test.mjs"
   },
   "dependencies": {
     "@expo/vector-icons": "^15.0.2",
@@ -24,7 +24,8 @@
     "expo-sqlite": "~58.0.19",
     "expo-status-bar": "~58.0.4",
     "react": "19.3.0",
-    "react-native": "0.88.2"
+    "react-native": "0.88.2",
+    "react-native-svg": "15.16.0"
   },
   "devDependencies": {
     "@types/react": "~19.3.0",

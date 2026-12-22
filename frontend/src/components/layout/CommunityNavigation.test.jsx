@@ -23,6 +23,9 @@ describe('Community navigation', () => {
     expect(links).toHaveLength(1);
     expect(links[0].getAttribute('href')).toBe('/communities');
     expect(screen.getByRole('link', { name: 'Community' }).getAttribute('href')).toBe('/communities');
+    const draftLinks = screen.getAllByRole('link', { name: 'My Drafts' });
+    expect(draftLinks).toHaveLength(2);
+    expect(draftLinks.every((link) => link.getAttribute('href') === '/my-drafts')).toBe(true);
     const mapLinks = screen.getAllByRole('link', { name: 'Community Map' });
     expect(mapLinks).toHaveLength(1); // Desktop map remains available.
     const mobile = screen.getAllByRole('navigation').at(-1);

@@ -7,6 +7,7 @@ import {
   Bell,
   User,
   UsersRound,
+  CheckSquare,
 } from "lucide-react";
 
 import { useAuth } from "../../context/AuthContext";
@@ -91,6 +92,21 @@ export default function MobileNavigation() {
         <UsersRound className="w-5 h-5" />
         <span>Community</span>
       </NavLink>}
+
+      {role === "resident" && (
+        <NavLink
+          to="/my-drafts"
+          aria-label="My Drafts"
+          className={({ isActive }) =>
+            `flex flex-col items-center justify-center gap-1 text-[10px] font-extrabold transition-colors ${
+              isActive ? "text-[#0B5A9C]" : "text-[#5F5F5F] hover:text-[#0B5A9C]"
+            }`
+          }
+        >
+          <CheckSquare className="w-5 h-5" />
+          <span>Drafts</span>
+        </NavLink>
+      )}
 
       {/* Prominent Center Report Button */}
       {role === 'resident' && <NavLink

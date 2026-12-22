@@ -15,6 +15,7 @@ vi.mock('./context/ToastContext', () => ({ ToastProvider: ({ children }) => chil
 vi.mock('./components/layout/AppLayout', () => ({ default: () => <Outlet /> }));
 vi.mock('./pages/admin/AdminDashboardPage', () => ({ default: () => <h1>County Admin workspace</h1> }));
 vi.mock('./pages/admin/NationalAdminDashboard', () => ({ default: () => <h1>National Admin workspace</h1> }));
+vi.mock('./pages/resident/MyDraftsPage', () => ({ default: () => <h1>My private drafts</h1> }));
 vi.mock('./pages/community/DepartmentCommunitiesPage', () => ({ default: () => <h1>Department communities</h1> }));
 vi.mock('./pages/community/DepartmentCommunityPage', () => ({ default: () => <h1>Department community details</h1> }));
 vi.mock('./services/communityService', () => ({
@@ -38,6 +39,30 @@ describe('Community route access', () => {
     });
     render(<App />);
     expect(await screen.findByRole('heading', { name: 'Department communities' })).toBeTruthy();
+  });
+
+  it('allows residents into the protected My Drafts route', () => {
+    window.history.replaceState({}, '', '/my-drafts');
+    useAuth.mockReturnValue({
+      isAuthenticated: true,
+      loading: false,
+      role: 'resident',
+      user: { id: 3, role: 'resident', county_id: 1 },
+    });
+    render(<App />);
+    expect(screen.getByRole('heading', { name: 'My private drafts' })).toBeTruthy();
+  });
+
+  it('redirects National Admin away from the protected My Drafts route', () => {
+    window.history.replaceState({}, '', '/my-drafts');
+    useAuth.mockReturnValue({
+      isAuthenticated: true,
+      loading: false,
+      role: 'admin',
+      user: { id: 3, role: 'admin', county_id: null },
+    });
+    render(<App />);
+    expect(screen.getByRole('heading', { name: 'National Admin workspace' })).toBeTruthy();
   });
 
   it('blocks non-resident roles from the Communities route', () => {

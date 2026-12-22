@@ -1,9 +1,42 @@
-import { ComponentProps } from 'react';
-import { ActivityIndicator, Alert, Image, Pressable, SafeAreaView, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
-import { StatusBar } from 'expo-status-bar';
-import { Ionicons } from '@expo/vector-icons';
-import { LinearGradient } from 'expo-linear-gradient';
-import type { ApiUser } from '../../services/apiClient';
+import {
+  ComponentProps,
+  ComponentRef,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
+import {
+  ActivityIndicator,
+  Alert,
+  Image,
+  Modal,
+  Pressable,
+  SafeAreaView,
+  ScrollView,
+  StyleSheet,
+  Text,
+  useWindowDimensions,
+  View,
+} from "react-native";
+import { StatusBar } from "expo-status-bar";
+import { Ionicons } from "@expo/vector-icons";
+import { LinearGradient } from "expo-linear-gradient";
+import Svg, { Path } from "react-native-svg";
+import type { ApiUser } from "../../services/apiClient";
+import { getStoredCaptures, type StoredCapture } from "../captures/captureStorage";
+import CivicPulseLogo from "./CivicPulseLogo";
+import HighlightScene, { SceneKind } from "./HighlightScenes";
+
+type IconName = ComponentProps<typeof Ionicons>["name"];
+
+export type Highlight = {
+  kind?: SceneKind;
+  label: string;
+  place: string;
+  ago: string;
+  photoUri?: string;
+  captureId?: string;
+};
 
 type HomeScreenProps = {
   onCapture: () => void;
@@ -11,7 +44,7 @@ type HomeScreenProps = {
   notice: string;
   onDismissNotice: () => void;
   onLearnMore?: () => void;
-  authStatus: 'restoring' | 'signed-out' | 'signed-in';
+  authStatus: "restoring" | "signed-out" | "signed-in";
   authUser: ApiUser | null;
   authMessage: string;
   signingOut: boolean;
@@ -27,214 +60,679 @@ type HomeScreenProps = {
   onRetryAuth: () => void;
   onClaimOfflineCaptures: () => void;
   onRetrySync: () => void;
+  capturesCount?: number;
+  draftsCount?: number | null;
+  reportsCount?: number | null;
+  onOpenCaptures: () => void;
+  onOpenDrafts: () => void;
+  onOpenReports: () => void;
+  highlights?: Highlight[];
 };
 
-type IconName = ComponentProps<typeof Ionicons>['name'];
+const NAVY = "#06214A";
+const BLUE = "#0859A8";
+const CYAN = "#0CB8E0";
 
-const NAVY = '#06214A';
-const BLUE = '#0D86C9';
-const GREEN = '#178A2C';
+const BADGE_ICONS: Record<SceneKind, IconName> = {
+  garbage: "trash",
+  pothole: "warning",
+  streetlight: "bulb",
+};
 
-const FEATURES: { icon: IconName; title: string; body: string; green?: boolean }[] = [
-  { icon: 'camera', title: 'Capture Easily', body: 'Take clear photos\nwith location info' },
-  { icon: 'location', title: 'Attach Location', body: 'Know exactly where\nthe issue is', green: true },
-  { icon: 'cloud-upload', title: 'Sync When Online', body: 'Your captures sync\nwith CivicPulse' },
-  { icon: 'shield-checkmark', title: 'Help Your Community', body: 'Contribute to a\nbetter county', green: true },
-];
+function formatAge(capturedAt: string): string {
+  const timestamp = Date.parse(capturedAt);
+  if (!Number.isFinite(timestamp)) return "Date unavailable";
+  const elapsedMinutes = Math.max(0, Math.floor((Date.now() - timestamp) / 60_000));
+  if (elapsedMinutes < 60) return `${elapsedMinutes}m ago`;
+  const elapsedHours = Math.floor(elapsedMinutes / 60);
+  if (elapsedHours < 24) return `${elapsedHours}h ago`;
+  return `${Math.floor(elapsedHours / 24)}d ago`;
+}
 
-export default function HomeScreen({
-  onCapture,
-  pendingCount,
-  notice,
-  onDismissNotice,
-  onLearnMore,
-  authStatus,
-  authUser,
-  authMessage,
-  signingOut,
-  unboundCaptureCount,
-  syncPendingCount,
-  syncUploadingCount,
-  syncUploadedCount,
-  syncFailedCount,
-  syncError,
-  syncing,
-  onSignIn,
-  onSignOut,
-  onRetryAuth,
-  onClaimOfflineCaptures,
-  onRetrySync,
-}: HomeScreenProps) {
-  const width = Math.min(useWindowDimensions().width, 480);
-  // Converts a measurement on the 850px-wide mockup to this screen
-  const s = (n: number) => (n * width) / 850;
-  const text = (size: number, color = NAVY, weight: '400' | '700' = '400') => ({
-    fontSize: s(size), color, fontWeight: weight, textAlign: 'center' as const,
+function toHighlight(capture: StoredCapture): Highlight {
+  const place = capture.latitude !== null && capture.longitude !== null
+    ? `${capture.latitude.toFixed(4)}, ${capture.longitude.toFixed(4)}`
+    : "Location unavailable";
+  return {
+    captureId: capture.captureId,
+    photoUri: capture.photoUri,
+    label: capture.reportId !== null
+      ? "Report submitted"
+      : capture.draftId !== null
+        ? "Uploaded capture"
+        : "Captured photo",
+    place,
+    ago: formatAge(capture.capturedAt),
+  };
+}
+
+export default function HomeScreen(props: HomeScreenProps) {
+  const {
+    authStatus,
+    authUser,
+    authMessage,
+    syncPendingCount,
+    syncFailedCount,
+    syncUploadingCount,
+    syncUploadedCount,
+  } = props;
+  const window = useWindowDimensions();
+  const width = Math.min(window.width, 480);
+  // Converts a measurement on the 446px-wide design to this screen
+  const s = (n: number) => (n * width) / 446;
+  const t = (
+    size: number,
+    color = NAVY,
+    weight: "400" | "600" | "700" = "400",
+  ) => ({ fontSize: s(size), color, fontWeight: weight });
+  const press = ({ pressed }: { pressed: boolean }) => ({
+    opacity: pressed ? 0.85 : 1,
   });
-  const pressed = ({ pressed: p }: { pressed: boolean }) => ({ opacity: p ? 0.85 : 1, transform: [{ scale: p ? 0.98 : 1 }] });
+
+  const [page, setPage] = useState(0);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [captureLoadRetry, setCaptureLoadRetry] = useState(0);
+  const [captureLoad, setCaptureLoad] = useState<{
+    accountUserId: number;
+    captures: StoredCapture[];
+    loading: boolean;
+    error: string;
+  } | null>(null);
+  const [unavailablePhotoIds, setUnavailablePhotoIds] = useState<Set<string>>(
+    () => new Set(),
+  );
+  const carouselRef = useRef<ComponentRef<typeof ScrollView>>(null);
+  const currentPageRef = useRef(0);
+  const accountUserId = authStatus === "signed-in" ? authUser?.id ?? null : null;
+  const accountCaptureLoad = captureLoad?.accountUserId === accountUserId
+    ? captureLoad
+    : null;
+  const userCaptures = accountCaptureLoad?.captures ?? [];
+  const slides = props.highlights?.length
+    ? props.highlights
+    : userCaptures.map(toHighlight);
+  const slideWidth = s(402);
+
+  useEffect(() => {
+    let active = true;
+    if (accountUserId === null) {
+      setCaptureLoad(null);
+      setUnavailablePhotoIds(new Set());
+      return () => {
+        active = false;
+      };
+    }
+
+    setCaptureLoad({
+      accountUserId,
+      captures: [],
+      loading: true,
+      error: "",
+    });
+    setUnavailablePhotoIds(new Set());
+    void getStoredCaptures(accountUserId)
+      .then((captures) => {
+        if (active) {
+          setCaptureLoad({
+            accountUserId,
+            captures,
+            loading: false,
+            error: "",
+          });
+        }
+      })
+      .catch(() => {
+        if (active) {
+          setCaptureLoad({
+            accountUserId,
+            captures: [],
+            loading: false,
+            error: "Saved photos could not be loaded from this device.",
+          });
+        }
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [accountUserId, captureLoadRetry]);
+
+  useEffect(() => {
+    currentPageRef.current = 0;
+    setPage(0);
+    carouselRef.current?.scrollTo({ x: 0, animated: false });
+  }, [accountUserId, slides.length, slideWidth]);
+
+  useEffect(() => {
+    if (slides.length < 2) return undefined;
+    const timer = setInterval(() => {
+      const nextPage = (currentPageRef.current + 1) % slides.length;
+      currentPageRef.current = nextPage;
+      setPage(nextPage);
+      carouselRef.current?.scrollTo({
+        x: nextPage * slideWidth,
+        animated: true,
+      });
+    }, 5000);
+    return () => clearInterval(timer);
+  }, [slides.length, slideWidth]);
+
+  const hour = new Date().getHours();
+  const greeting =
+    hour < 12 ? "Good morning" : hour < 17 ? "Good afternoon" : "Good evening";
+  const firstName =
+    authStatus === "signed-in" ? authUser?.name?.split(" ")[0] : undefined;
+
+  const waiting = Math.max(
+    syncPendingCount + syncUploadingCount + syncFailedCount,
+    props.pendingCount,
+  );
+  const stats: {
+    icon: IconName;
+    value: number | string;
+    label: string;
+    color: string;
+    onPress: () => void;
+  }[] = [
+    {
+      icon: "camera",
+      value:
+        props.capturesCount ??
+        (accountUserId === null
+          ? Math.max(props.pendingCount, syncUploadedCount + waiting)
+          : userCaptures.length),
+      label: "My Captures",
+      color: "#0872C4",
+      onPress: props.onOpenCaptures,
+    },
+    {
+      icon: "document-text",
+      value: props.draftsCount ?? (authStatus === "signed-in" ? "…" : 0),
+      label: "My Drafts",
+      color: CYAN,
+      onPress: props.onOpenDrafts,
+    },
+    {
+      icon: "checkmark-circle",
+      value: props.reportsCount ?? (authStatus === "signed-in" ? "…" : 0),
+      label: "My Reports",
+      color: CYAN,
+      onPress: props.onOpenReports,
+    },
+    {
+      icon: "sync",
+      value: waiting,
+      label: syncFailedCount
+        ? `${syncFailedCount} failed sync`
+        : props.syncing
+          ? "Syncing…"
+          : "Pending Sync",
+      color: syncFailedCount ? "#B3261E" : "#0872C4",
+      onPress:
+        authStatus === "signed-in"
+          ? props.onRetrySync
+          : () => setSettingsOpen(true),
+    },
+  ];
+
+  const action = (
+    label: string,
+    onPress: () => void,
+    primary = true,
+    disabled = false,
+  ) => (
+    <Pressable
+      accessibilityRole="button"
+      disabled={disabled}
+      onPress={onPress}
+      style={[
+        styles.sheetButton,
+        {
+          backgroundColor: primary ? BLUE : "#E8F3FA",
+          opacity: disabled ? 0.6 : 1,
+        },
+      ]}
+    >
+      <Text style={{ color: primary ? "#FFFFFF" : NAVY, fontWeight: "700" }}>
+        {label}
+      </Text>
+    </Pressable>
+  );
+  const capturePhotosLoading = authStatus === "restoring"
+    || (accountUserId !== null && (accountCaptureLoad?.loading ?? true));
+  const capturePhotosError = accountCaptureLoad?.error ?? "";
 
   return (
     <SafeAreaView style={styles.safeArea}>
       <StatusBar style="dark" />
-      <ScrollView style={styles.scroll} contentContainerStyle={{ width, alignSelf: 'center' }} bounces={false}>
-        <Image
-          source={require('./home-hero.png')}
-          style={{ width, height: s(848) }}
-          accessible
-          accessibilityLabel="CivicPulse Camera. Offline ready. Capture local issues, build a better Kenya. Take photos of community issues with accurate location details."
-        />
+      <ScrollView
+        contentContainerStyle={{
+          flexGrow: 1,
+          width,
+          alignSelf: "center",
+          paddingBottom: s(28),
+        }}
+        bounces={false}
+      >
+        <Svg
+          pointerEvents="none"
+          style={{ position: "absolute", bottom: 0 }}
+          width={width}
+          height={s(120)}
+          viewBox="0 0 446 120"
+        >
+          <Path
+            d="M0 45C90 0 170 95 270 70S400 30 446 55V120H0Z"
+            fill="#BDEAF8"
+          />
+          <Path
+            d="M0 90C100 55 200 125 300 100S400 75 446 92V120H0Z"
+            fill="#94DCF3"
+          />
+        </Svg>
 
-        <View style={{ flexDirection: 'row', flexWrap: 'wrap', paddingHorizontal: s(33), marginTop: s(5), columnGap: s(19), rowGap: s(22) }}>
-          {FEATURES.map((f) => (
-            <View key={f.title} style={[styles.card, { width: s(382), height: s(239), borderRadius: s(34), paddingTop: s(7) }]}>
-              <View style={{ width: s(95), height: s(95), borderRadius: s(48), alignItems: 'center', justifyContent: 'center', backgroundColor: f.green ? '#DCF5E6' : '#D3E9FC' }}>
-                <Ionicons name={f.icon} size={s(70)} color={f.green ? GREEN : '#0D418F'} />
-              </View>
-              <Text allowFontScaling={false} style={[text(30, NAVY, '700'), { marginTop: s(5) }]}>{f.title}</Text>
-              <Text allowFontScaling={false} style={[text(23), { lineHeight: s(28) }]}>{f.body}</Text>
-              <View style={{ width: s(78), height: s(5), borderRadius: s(3), marginTop: s(14), backgroundColor: f.green ? GREEN : BLUE }} />
-            </View>
-          ))}
-        </View>
-
-        <Pressable accessibilityRole="button" onPress={onCapture} style={(state) => [{ marginHorizontal: s(33), marginTop: s(28) }, pressed(state)]}>
-          <LinearGradient colors={['#0A9DB4', '#063B6B']} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={[styles.row, { height: s(105), borderRadius: s(53) }]}>
-            <Ionicons name="camera" size={s(76)} color="#FFFFFF" />
-            <View style={{ width: s(3), height: s(62), backgroundColor: '#FFFFFF', marginHorizontal: s(28) }} />
-            <Text allowFontScaling={false} style={text(39, '#FFFFFF', '700')}>Start Capturing</Text>
-            <Ionicons name="chevron-forward" size={s(48)} color="#FFFFFF" style={{ position: 'absolute', right: s(30) }} />
-          </LinearGradient>
-        </Pressable>
-        <Text style={[text(23, NAVY, '700'), { marginTop: s(12) }]}>
-          {pendingCount} {pendingCount === 1 ? 'capture' : 'captures'} pending
-        </Text>
-
-        <View style={[styles.accountCard, { marginHorizontal: s(33), marginTop: s(24), borderRadius: s(20), padding: s(20) }]}>
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: s(12) }}>
-            <Ionicons name="person-circle-outline" size={s(46)} color={BLUE} />
-            <View style={{ flex: 1 }}>
-              <Text allowFontScaling={false} style={[text(23, NAVY, '700'), { textAlign: 'left' }]}>
-                {authStatus === 'signed-in' ? authUser?.name : 'Resident account'}
-              </Text>
-              <Text allowFontScaling={false} style={[text(17, '#52697C'), { textAlign: 'left', marginTop: s(3) }]}>
-                {authStatus === 'restoring'
-                  ? 'Checking saved session…'
-                  : authStatus === 'signed-in'
-                    ? authUser?.email
-                    : 'Sign in to bind new captures to your account'}
-              </Text>
-            </View>
-            {authStatus === 'restoring' && <ActivityIndicator color={BLUE} />}
-          </View>
-          {authMessage ? (
-            <Text accessibilityLiveRegion="polite" style={[text(17, '#8C202A'), { marginTop: s(10) }]}>
-              {authMessage}
-            </Text>
-          ) : null}
-          <View style={{ flexDirection: 'row', gap: s(10), marginTop: s(14) }}>
-            {authStatus === 'signed-in' ? (
-              <>
-                {authMessage ? (
-                  <Pressable onPress={onRetryAuth} style={[styles.accountSecondaryButton, { flex: 1, minHeight: s(48) }]} accessibilityRole="button">
-                    <Text allowFontScaling={false} style={text(17, NAVY, '700')}>Check session</Text>
-                  </Pressable>
-                ) : null}
-                <Pressable
-                  onPress={onSignOut}
-                  disabled={signingOut}
-                  style={[styles.accountButton, { flex: 1, minHeight: s(48), opacity: signingOut ? 0.6 : 1 }]}
-                  accessibilityRole="button"
-                >
-                  {signingOut ? <ActivityIndicator color="#FFFFFF" /> : <Text allowFontScaling={false} style={text(17, '#FFFFFF', '700')}>Sign out</Text>}
-                </Pressable>
-              </>
-            ) : authStatus === 'restoring' ? null : (
-              <>
-                <Pressable onPress={onSignIn} style={[styles.accountButton, { flex: 1, minHeight: s(48) }]} accessibilityRole="button">
-                  <Text allowFontScaling={false} style={text(17, '#FFFFFF', '700')}>Sign in</Text>
-                </Pressable>
-                {authMessage ? (
-                  <Pressable onPress={onRetryAuth} style={[styles.accountSecondaryButton, { flex: 1, minHeight: s(48) }]} accessibilityRole="button">
-                    <Text allowFontScaling={false} style={text(17, NAVY, '700')}>Retry</Text>
-                  </Pressable>
-                ) : null}
-              </>
-            )}
-          </View>
-          {authStatus === 'signed-in' ? (
-            <View style={styles.syncSummary}>
-              <Text allowFontScaling={false} style={[text(16, NAVY, '700'), { textAlign: 'left' }]}>
-                {syncUploadedCount} uploaded · {syncPendingCount} waiting
-              </Text>
-              {syncUploadingCount > 0 ? (
-                <Text allowFontScaling={false} style={[text(15, '#52697C'), { textAlign: 'left', marginTop: s(4) }]}>
-                  Uploading {syncUploadingCount} {syncUploadingCount === 1 ? 'capture' : 'captures'}…
-                </Text>
-              ) : null}
-              {syncFailedCount > 0 ? (
-                <Text accessibilityLiveRegion="polite" allowFontScaling={false} style={[text(15, '#8C202A', '700'), { textAlign: 'left', marginTop: s(4) }]}>
-                  {syncFailedCount} {syncFailedCount === 1 ? 'capture needs' : 'captures need'} attention. Retry from here or the gallery.
-                </Text>
-              ) : null}
-              {syncError ? (
-                <Text accessibilityLiveRegion="polite" allowFontScaling={false} style={[text(14, '#8C202A'), { textAlign: 'left', marginTop: s(5) }]}>
-                  {syncError}
-                </Text>
-              ) : null}
-              {syncPendingCount + syncFailedCount > 0 ? (
-                <Pressable
-                  onPress={onRetrySync}
-                  disabled={syncing}
-                  style={[styles.accountSecondaryButton, { minHeight: s(44), marginTop: s(10), opacity: syncing ? 0.6 : 1 }]}
-                  accessibilityRole="button"
-                >
-                  {syncing
-                    ? <ActivityIndicator color={BLUE} />
-                    : <Text allowFontScaling={false} style={text(16, NAVY, '700')}>Retry synchronization</Text>}
-                </Pressable>
-              ) : null}
-            </View>
-          ) : null}
-        </View>
-
-        {authStatus === 'signed-in' && unboundCaptureCount > 0 ? (
-          <View style={[styles.claimCard, { marginHorizontal: s(33), marginTop: s(14), borderRadius: s(18), padding: s(18) }]}>
-            <Text allowFontScaling={false} style={[text(20, NAVY, '700'), { textAlign: 'left' }]}>
-              {unboundCaptureCount} offline {unboundCaptureCount === 1 ? 'capture is' : 'captures are'} unbound
-            </Text>
-            <Text allowFontScaling={false} style={[text(16, '#52697C'), { textAlign: 'left', marginTop: s(5) }]}>
-              Review and explicitly choose which captures to associate with this account.
-            </Text>
-            <Pressable
-              onPress={onClaimOfflineCaptures}
-              style={[styles.accountButton, { minHeight: s(48), marginTop: s(12) }]}
-              accessibilityRole="button"
+        <View
+          style={{
+            flexDirection: "row",
+            justifyContent: "space-between",
+            paddingHorizontal: s(24),
+            paddingTop: s(40),
+          }}
+        >
+          <View>
+            <CivicPulseLogo width={s(230)} />
+            <Text
+              style={[
+                t(23, CYAN, "700"),
+                { marginLeft: s(65), marginTop: -s(8) },
+              ]}
             >
-              <Text allowFontScaling={false} style={text(17, '#FFFFFF', '700')}>Review offline captures</Text>
-            </Pressable>
+              Camera
+            </Text>
           </View>
-        ) : null}
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Profile and settings"
+            hitSlop={12}
+            onPress={() => setSettingsOpen(true)}
+            style={styles.profileButton}
+          >
+            <Ionicons name="person-circle" size={s(38)} color="#1488C8" />
+            {authMessage || props.unboundCaptureCount > 0 ? (
+              <View style={styles.dot} />
+            ) : null}
+          </Pressable>
+        </View>
+
+        <View style={{ paddingHorizontal: s(27), marginTop: s(30) }}>
+          <Text
+            numberOfLines={1}
+            adjustsFontSizeToFit
+            style={t(29, NAVY, "700")}
+          >
+            {greeting}
+            {firstName ? `, ${firstName}` : ""}!
+          </Text>
+          <Text style={[t(21), { marginTop: s(2) }]}>
+            Make your community better.
+          </Text>
+        </View>
+
+        <View
+          style={{
+            marginHorizontal: s(22),
+            marginTop: s(28),
+            height: s(262),
+            borderRadius: s(18),
+            overflow: "hidden",
+            backgroundColor: "rgba(255,255,255,0.82)",
+          }}
+        >
+          {slides.length > 0 ? (
+            <ScrollView
+              ref={carouselRef}
+              horizontal
+              pagingEnabled
+              showsHorizontalScrollIndicator={false}
+              onMomentumScrollEnd={(e) => {
+                const nextPage = Math.max(
+                  0,
+                  Math.min(
+                    slides.length - 1,
+                    Math.round(e.nativeEvent.contentOffset.x / slideWidth),
+                  ),
+                );
+                currentPageRef.current = nextPage;
+                setPage(nextPage);
+              }}
+            >
+              {slides.map((h, i) => {
+                const photoKey = h.captureId ?? h.photoUri ?? `highlight-${i}`;
+                const photoUri = h.photoUri && !unavailablePhotoIds.has(photoKey)
+                  ? h.photoUri
+                  : null;
+                return (
+                  <View
+                    key={photoKey}
+                    style={{ width: slideWidth, height: s(262) }}
+                  >
+                    {photoUri ? (
+                      <Image
+                        source={{ uri: photoUri }}
+                        accessibilityLabel={h.label}
+                        resizeMode="cover"
+                        onError={() => {
+                          setUnavailablePhotoIds((current) => {
+                            const next = new Set(current);
+                            next.add(photoKey);
+                            return next;
+                          });
+                        }}
+                        style={StyleSheet.absoluteFill}
+                      />
+                    ) : h.kind ? (
+                      <HighlightScene
+                        kind={h.kind}
+                        width={slideWidth}
+                        height={s(262)}
+                      />
+                    ) : (
+                      <View style={[StyleSheet.absoluteFill, styles.photoUnavailable]}>
+                        <Ionicons name="image-outline" size={s(44)} color="#5B7891" />
+                        <Text style={[t(14, "#52697C", "600"), { marginTop: s(8) }]}>
+                          Photo unavailable
+                        </Text>
+                      </View>
+                    )}
+                    <View
+                      style={[
+                        styles.chip,
+                        {
+                          left: s(14),
+                          top: s(14),
+                          height: s(49),
+                          borderRadius: s(25),
+                          paddingHorizontal: s(17),
+                          gap: s(12),
+                        },
+                      ]}
+                    >
+                      <Ionicons
+                        name={h.kind ? BADGE_ICONS[h.kind] : "camera"}
+                        size={s(26)}
+                        color="#0872C4"
+                      />
+                      <Text style={t(16, NAVY, "700")}>{h.label}</Text>
+                    </View>
+                    <View
+                      style={[
+                        styles.chip,
+                        {
+                          right: s(9),
+                          top: s(15),
+                          height: s(36),
+                          borderRadius: s(14),
+                          paddingHorizontal: s(11),
+                          backgroundColor: "rgba(6,33,74,0.85)",
+                        },
+                      ]}
+                    >
+                      <Text style={t(17, "#FFFFFF", "600")}>
+                        {i + 1} / {slides.length}
+                      </Text>
+                    </View>
+                    <View
+                      style={[
+                        styles.chip,
+                        {
+                          left: s(8),
+                          right: s(9),
+                          bottom: s(6),
+                          height: s(44),
+                          borderRadius: s(20),
+                          paddingHorizontal: s(16),
+                          gap: s(8),
+                        },
+                      ]}
+                    >
+                      <Ionicons name="location" size={s(20)} color={NAVY} />
+                      <Text numberOfLines={1} style={[t(14), { flex: 1 }]}>
+                        {h.place}
+                      </Text>
+                      <Ionicons name="time-outline" size={s(20)} color={NAVY} />
+                      <Text style={t(14)}>{h.ago}</Text>
+                    </View>
+                  </View>
+                );
+              })}
+            </ScrollView>
+          ) : (
+            <View style={styles.photoEmpty}>
+              {capturePhotosLoading ? (
+                <>
+                  <ActivityIndicator color={BLUE} />
+                  <Text style={[t(14, "#52697C", "600"), { marginTop: s(10) }]}>
+                    Loading your saved photos…
+                  </Text>
+                </>
+              ) : capturePhotosError ? (
+                <>
+                  <Text style={[t(14, "#8C202A", "600"), { textAlign: "center" }]}>
+                    {capturePhotosError}
+                  </Text>
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => setCaptureLoadRetry((current) => current + 1)}
+                    style={styles.photoRetry}
+                  >
+                    <Text style={t(13, BLUE, "700")}>Retry</Text>
+                  </Pressable>
+                </>
+              ) : (
+                <>
+                  <Ionicons name="images-outline" size={s(42)} color="#5B7891" />
+                  <Text style={[t(14, "#52697C", "600"), { marginTop: s(10), textAlign: "center" }]}>
+                    {accountUserId === null
+                      ? "Sign in to see photos saved to your account."
+                      : "Your captured photos will appear here."}
+                  </Text>
+                </>
+              )}
+            </View>
+          )}
+        </View>
+
+        {slides.length > 1 && (
+          <View
+            style={{
+              flexDirection: "row",
+              justifyContent: "center",
+              gap: s(15),
+              marginTop: s(12),
+            }}
+          >
+            {slides.map((_, i) => (
+              <View
+                key={i}
+                style={{
+                  width: s(11),
+                  height: s(11),
+                  borderRadius: s(6),
+                  backgroundColor: i === page ? CYAN : "#A9DCF0",
+                }}
+              />
+            ))}
+          </View>
+        )}
 
         <Pressable
           accessibilityRole="button"
-          onPress={onLearnMore ?? (() => Alert.alert('CivicPulse Camera', 'Take photos of community issues with accurate location details.'))}
-          style={(state) => [styles.row, styles.outline, { height: s(66), marginHorizontal: s(133), marginTop: s(23), borderRadius: s(33), gap: s(18), borderWidth: Math.max(1, s(2.5)) }, pressed(state)]}
+          onPress={props.onCapture}
+          style={(state) => [
+            { marginHorizontal: s(20), marginTop: s(13) },
+            press(state),
+          ]}
         >
-          <Ionicons name="information-circle" size={s(50)} color={NAVY} />
-          <Text allowFontScaling={false} style={text(31, NAVY, '700')}>Learn More</Text>
+          <LinearGradient
+            colors={["#0968B5", "#064A92"]}
+            start={{ x: 0, y: 0 }}
+            end={{ x: 1, y: 1 }}
+            style={[
+              styles.row,
+              {
+                height: s(75),
+                borderRadius: s(32),
+                justifyContent: "center",
+                gap: s(20),
+              },
+            ]}
+          >
+            <Ionicons name="camera" size={s(40)} color="#FFFFFF" />
+            <Text style={t(23, "#FFFFFF", "700")}>Start Capturing</Text>
+            <Ionicons
+              name="chevron-forward"
+              size={s(26)}
+              color="#FFFFFF"
+              style={{ position: "absolute", right: s(24) }}
+            />
+          </LinearGradient>
         </Pressable>
 
-        <Image
-          source={require('./home-footer.png')}
-          style={{ width, height: s(228), marginTop: -s(39), zIndex: -1 }}
-          accessible
-          accessibilityLabel="Powered by NexaLabs. CivicPulse, a NexaLabs innovation."
-        />
+        <View
+          style={{
+            flexDirection: "row",
+            flexWrap: "wrap",
+            paddingHorizontal: s(20),
+            marginTop: s(19),
+            columnGap: s(12),
+            rowGap: s(11),
+          }}
+        >
+          {stats.map((item, i) => (
+            <Pressable
+              key={item.label}
+              accessibilityRole="button"
+              onPress={item.onPress}
+              style={(state) => [
+                styles.stat,
+                styles.row,
+                {
+                  width: s(197),
+                  height: s(83),
+                  borderRadius: s(16),
+                  paddingLeft: s(19),
+                  paddingRight: s(12),
+                },
+                press(state),
+              ]}
+            >
+              <Ionicons name={item.icon} size={s(34)} color={item.color} />
+              <View style={{ flex: 1, marginLeft: s(19) }}>
+                <Text style={t(23, NAVY, "700")}>{item.value}</Text>
+                <Text numberOfLines={1} style={t(14)}>
+                  {item.label}
+                </Text>
+              </View>
+              <Ionicons name="chevron-forward" size={s(18)} color={NAVY} />
+            </Pressable>
+          ))}
+        </View>
       </ScrollView>
 
-      {notice ? (
-        <Pressable onPress={onDismissNotice} accessibilityRole="button" accessibilityLabel="Dismiss message" style={styles.toast}>
-          <Text accessibilityLiveRegion="polite" style={styles.toastText}>{notice}</Text>
+      {/* Account, sync and offline claims live behind the gear */}
+      <Modal
+        visible={settingsOpen}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setSettingsOpen(false)}
+      >
+        <Pressable
+          style={styles.backdrop}
+          onPress={() => setSettingsOpen(false)}
+          accessibilityLabel="Close settings"
+        />
+        <View style={styles.sheet}>
+          <Text style={styles.sheetTitle}>
+            {authStatus === "signed-in" ? authUser?.name : "Resident account"}
+          </Text>
+          <Text style={styles.sheetText}>
+            {authStatus === "restoring"
+              ? "Checking saved session…"
+              : authStatus === "signed-in"
+                ? authUser?.email
+                : "Sign in to bind new captures to your account"}
+          </Text>
+          {authStatus === "restoring" && <ActivityIndicator color={BLUE} />}
+          {authMessage ? <Text style={styles.error}>{authMessage}</Text> : null}
+          {authMessage
+            ? action("Check session", props.onRetryAuth, false)
+            : null}
+          {authStatus === "signed-in" && (
+            <>
+              <Text style={styles.sheetText}>
+                {syncUploadedCount} uploaded · {syncPendingCount} waiting
+                {syncUploadingCount ? ` · ${syncUploadingCount} uploading` : ""}
+              </Text>
+              {syncFailedCount > 0 && (
+                <Text style={styles.error}>
+                  {syncFailedCount} need attention. Retry here or from the
+                  gallery.
+                </Text>
+              )}
+              {props.syncError ? (
+                <Text style={styles.error}>{props.syncError}</Text>
+              ) : null}
+              {syncPendingCount + syncFailedCount > 0 &&
+                action(
+                  props.syncing ? "Syncing…" : "Retry synchronization",
+                  props.onRetrySync,
+                  false,
+                  props.syncing,
+                )}
+              {props.unboundCaptureCount > 0 &&
+                action(
+                  `Review offline captures (${props.unboundCaptureCount})`,
+                  () => {
+                    setSettingsOpen(false);
+                    props.onClaimOfflineCaptures();
+                  },
+                )}
+              {action(
+                props.signingOut ? "Signing out…" : "Sign out",
+                props.onSignOut,
+                true,
+                props.signingOut,
+              )}
+            </>
+          )}
+          {authStatus === "signed-out" &&
+            action("Sign in", () => {
+              setSettingsOpen(false);
+              props.onSignIn();
+            })}
+          {action(
+            "Learn more",
+            props.onLearnMore ??
+              (() =>
+                Alert.alert(
+                  "CivicPulse Camera",
+                  "Take photos of community issues with accurate location details.",
+                )),
+            false,
+          )}
+        </View>
+      </Modal>
+
+      {props.notice ? (
+        <Pressable
+          onPress={props.onDismissNotice}
+          accessibilityRole="button"
+          accessibilityLabel="Dismiss message"
+          style={styles.toast}
+        >
+          <Text accessibilityLiveRegion="polite" style={styles.toastText}>
+            {props.notice}
+          </Text>
         </Pressable>
       ) : null}
     </SafeAreaView>
@@ -242,16 +740,83 @@ export default function HomeScreen({
 }
 
 const styles = StyleSheet.create({
-  safeArea: { flex: 1, backgroundColor: '#CDE1FE' },
-  scroll: { backgroundColor: '#EFF5FD' },
-  card: { alignItems: 'center', backgroundColor: '#F6F9FF', borderWidth: 1, borderColor: '#FFFFFF', elevation: 3, shadowColor: '#0D418F', shadowOpacity: 0.12, shadowRadius: 8, shadowOffset: { width: 0, height: 3 } },
-  accountCard: { backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#DCE8F0', elevation: 2, shadowColor: '#0D418F', shadowOpacity: 0.1, shadowRadius: 7, shadowOffset: { width: 0, height: 2 } },
-  accountButton: { backgroundColor: '#075A9C', borderRadius: 24, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 10 },
-  accountSecondaryButton: { backgroundColor: '#E8F3FA', borderRadius: 24, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 10 },
-  claimCard: { backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#DCE8F0', elevation: 2, shadowColor: '#0D418F', shadowOpacity: 0.1, shadowRadius: 7, shadowOffset: { width: 0, height: 2 } },
-  syncSummary: { marginTop: 16, paddingTop: 13, borderTopWidth: 1, borderTopColor: '#DCE8F0' },
-  row: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center' },
-  outline: { borderColor: NAVY, backgroundColor: '#F6F9FF' },
-  toast: { position: 'absolute', left: 16, right: 16, bottom: 24, padding: 14, borderRadius: 14, backgroundColor: NAVY },
-  toastText: { color: '#FFFFFF', fontSize: 13, textAlign: 'center' },
+  safeArea: { flex: 1, backgroundColor: "#E6F6FD" },
+  row: { flexDirection: "row", alignItems: "center" },
+  chip: {
+    position: "absolute",
+    flexDirection: "row",
+    alignItems: "center",
+    backgroundColor: "rgba(245,248,252,0.93)",
+  },
+  photoEmpty: {
+    flex: 1,
+    alignItems: "center",
+    justifyContent: "center",
+    paddingHorizontal: 24,
+  },
+  profileButton: {
+    width: 42,
+    height: 42,
+    borderRadius: 21,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  photoRetry: {
+    marginTop: 12,
+    paddingHorizontal: 18,
+    paddingVertical: 9,
+    borderRadius: 18,
+    backgroundColor: "#E8F3FA",
+  },
+  photoUnavailable: {
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: "#DCECF5",
+  },
+  stat: {
+    backgroundColor: "rgba(255,255,255,0.82)",
+    borderWidth: 1,
+    borderColor: "#FFFFFF",
+    shadowColor: "#0D86C9",
+    shadowOpacity: 0.12,
+    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 3 },
+  },
+  dot: {
+    position: "absolute",
+    right: -1,
+    top: -1,
+    width: 10,
+    height: 10,
+    borderRadius: 5,
+    backgroundColor: "#E5484D",
+  },
+  backdrop: { flex: 1, backgroundColor: "rgba(6,33,74,0.4)" },
+  sheet: {
+    backgroundColor: "#FFFFFF",
+    padding: 20,
+    paddingBottom: 36,
+    gap: 10,
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+  },
+  sheetTitle: { color: NAVY, fontSize: 18, fontWeight: "700" },
+  sheetText: { color: "#52697C", fontSize: 14 },
+  error: { color: "#8C202A", fontSize: 14 },
+  sheetButton: {
+    minHeight: 46,
+    borderRadius: 23,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  toast: {
+    position: "absolute",
+    left: 16,
+    right: 16,
+    bottom: 24,
+    padding: 14,
+    borderRadius: 14,
+    backgroundColor: NAVY,
+  },
+  toastText: { color: "#FFFFFF", fontSize: 13, textAlign: "center" },
 });

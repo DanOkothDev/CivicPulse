@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from "react";
-import { useNavigate, useSearchParams } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import {
   MapPin,
   Compass,
@@ -61,7 +61,9 @@ export default function ReportIssuePage() {
   // Form State
   const [photo, setPhoto] = useState(null);
   const [captureDraft, setCaptureDraft] = useState(null);
-  const [captureDraftLoading, setCaptureDraftLoading] = useState(false);
+  const [captureDraftLoading, setCaptureDraftLoading] = useState(Boolean(captureDraftId));
+  const [captureDraftLoadError, setCaptureDraftLoadError] = useState("");
+  const [captureDraftExpired, setCaptureDraftExpired] = useState(false);
   const [captureNeedsLocation, setCaptureNeedsLocation] = useState(false);
   const [categories, setCategories] = useState([]);
   const [categoryId, setCategoryId] = useState("");
@@ -151,16 +153,22 @@ export default function ReportIssuePage() {
     if (!captureDraftId) {
       setCaptureDraft(null);
       setCaptureNeedsLocation(false);
+      setCaptureDraftLoading(false);
+      setCaptureDraftLoadError("");
+      setCaptureDraftExpired(false);
       return undefined;
     }
 
     let active = true;
     setCaptureDraftLoading(true);
+    setCaptureDraft(null);
+    setCaptureDraftLoadError("");
     api.captures
       .getDraft(captureDraftId)
       .then((draft) => {
         if (!active) return;
         setCaptureDraft(draft);
+        setCaptureDraftExpired(false);
         setTitle("");
         setDescription(draft.description || "");
         setCategoryId(draft.category?.id || "");
@@ -177,8 +185,11 @@ export default function ReportIssuePage() {
       })
       .catch((error) => {
         if (!active) return;
-        toast.error(`Could not load camera draft: ${error.message}`);
-        navigate("/dashboard");
+        setCaptureDraftLoadError(
+          error.status === 404 || error.status === 410 || error.code === "draft_expired"
+            ? "This private draft is unavailable or may have expired. It cannot be submitted."
+            : `Could not load this private draft: ${error.message}`,
+        );
       })
       .finally(() => {
         if (active) setCaptureDraftLoading(false);
@@ -188,6 +199,17 @@ export default function ReportIssuePage() {
       active = false;
     };
   }, [captureDraftId]);
+
+  useEffect(() => {
+    if (!captureDraft?.expires_at) return undefined;
+    const updateExpiry = () => {
+      const expiry = Date.parse(captureDraft.expires_at);
+      setCaptureDraftExpired(!Number.isFinite(expiry) || expiry <= Date.now());
+    };
+    updateExpiry();
+    const timer = window.setInterval(updateExpiry, 30_000);
+    return () => window.clearInterval(timer);
+  }, [captureDraft?.expires_at]);
 
   useEffect(() => {
     if (captureDraft && !captureDraft.category?.id && categories.length > 0) {
@@ -239,6 +261,12 @@ export default function ReportIssuePage() {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+
+    if (captureDraft && (!Number.isFinite(Date.parse(captureDraft.expires_at)) || Date.parse(captureDraft.expires_at) <= Date.now())) {
+      setCaptureDraftExpired(true);
+      toast.error("This camera draft has expired and cannot be submitted.");
+      return;
+    }
 
     if (!captureDraft && !photo?.file) {
       toast.error(
@@ -309,7 +337,12 @@ export default function ReportIssuePage() {
       );
       navigate(`/reports/${created.id}`);
     } catch (err) {
-      toast.error(err.message || "Submission failed");
+      if (captureDraft && (err.status === 410 || err.code === "draft_expired")) {
+        setCaptureDraftExpired(true);
+        toast.error("This camera draft has expired and cannot be submitted.");
+      } else {
+        toast.error(err.message || "Submission failed");
+      }
     } finally {
       setLoading(false);
     }
@@ -335,15 +368,31 @@ export default function ReportIssuePage() {
       {/* Header */}
       <div>
         <h1 className="text-3xl font-extrabold text-[#5F5F5F] tracking-tight">
-          {captureDraft ? "Complete camera report" : "Report a problem"}
+          {captureDraft || captureDraftId ? "Complete camera report" : "Report a problem"}
         </h1>
         <p className="text-xs text-[#5F5F5F] mt-2 max-w-2xl leading-relaxed">
-          {captureDraft
+          {captureDraft || captureDraftId
             ? "Review the captured photo draft, add details, and confirm the issue location before submitting."
             : "Tell us what needs fixing in your area by taking a photo, describing the issue, and sharing its location."}
         </p>
       </div>
 
+      {captureDraftId && captureDraftLoading ? (
+        <div className={`${CARD} p-8 text-center text-sm text-[#5F5F5F]`} role="status">
+          Loading your private camera draft…
+        </div>
+      ) : captureDraftId && captureDraftLoadError ? (
+        <section className={`${CARD} p-8 text-center`} role="alert">
+          <h2 className="text-lg font-extrabold text-[#5F5F5F]">Draft unavailable</h2>
+          <p className="mt-2 text-sm text-[#5F5F5F]">{captureDraftLoadError}</p>
+          <Link
+            to="/my-drafts"
+            className={`mt-5 inline-flex items-center gap-2 rounded-full ${GRADIENT} px-5 py-2.5 text-xs font-bold text-white`}
+          >
+            Back to My Drafts
+          </Link>
+        </section>
+      ) : (
       <form
         onSubmit={handleSubmit}
         className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start"
@@ -373,9 +422,16 @@ export default function ReportIssuePage() {
             </p>
 
             {captureDraft ? (
+            <>
               <p className="rounded-xl border border-[#cfe9f0] bg-[#E6F5F8] p-3 text-xs text-[#5F5F5F]">
-                The original capture remains private and retained after report submission.
+                The original capture remains private and retained after report submission. Draft expires {new Date(captureDraft.expires_at).toLocaleString()}.
               </p>
+              {captureDraftExpired && (
+                <p className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs font-semibold text-rose-800" role="alert">
+                  This draft has expired and is no longer eligible for report submission.
+                </p>
+              )}
+            </>
             ) : (
               <ImageUploadComponent
                 image={photo}
@@ -627,7 +683,7 @@ export default function ReportIssuePage() {
             <button
               data-tour="report-submit"
               type="submit"
-              disabled={loading || captureDraftLoading}
+              disabled={loading || captureDraftLoading || captureDraftExpired}
               className={`w-full rounded-full ${GRADIENT} px-6 py-3 text-sm font-bold text-white shadow-[0_8px_18px_-8px_rgba(11,90,156,0.7)] hover:brightness-110 transition disabled:opacity-50 flex items-center justify-center gap-2 mt-2`}
             >
               {loading ? (
@@ -642,6 +698,7 @@ export default function ReportIssuePage() {
           </div>
         </div>
       </form>
+      )}
     </div>
   );
 }

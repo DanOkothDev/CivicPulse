@@ -56,6 +56,37 @@ export type ReportCategory = {
   icon: string | null;
 };
 
+export type CaptureDraft = {
+  id: number;
+  capture_id: string;
+  created_at: string;
+  expires_at: string;
+  captured_at: string;
+  latitude: number | null;
+  longitude: number | null;
+  accuracy: number | null;
+  category: { id: number; name: string } | null;
+  description: string | null;
+  address: string | null;
+  landmark: string | null;
+  ai_category: { id: number; name: string } | null;
+  ai_class_name: string | null;
+  ai_confidence: number | null;
+};
+
+export type ResidentReport = {
+  id: number;
+  category: { id: number; name: string; icon: string | null };
+  description: string | null;
+  status: string;
+  created_at: string;
+};
+
+export type PrivateCapturePhoto = {
+  uri: string;
+  cleanup: () => void;
+};
+
 export class ApiError extends Error {
   readonly status: number;
   readonly code: string;
@@ -86,6 +117,11 @@ type NativeUploadAdapter = (
   url: string,
   options: NativeUploadOptions,
 ) => Promise<UploadResult>;
+type PrivatePhotoCacheAdapter = (
+  captureId: string,
+  bytes: Uint8Array,
+  mimeType: string,
+) => Promise<PrivateCapturePhoto>;
 
 async function uploadWithExpoFile(
   uri: string,
@@ -97,6 +133,24 @@ async function uploadWithExpoFile(
     ...options,
     uploadType: UploadType.MULTIPART,
   });
+}
+
+async function cachePrivateCapturePhoto(
+  captureId: string,
+  bytes: Uint8Array,
+  mimeType: string,
+): Promise<PrivateCapturePhoto> {
+  const { File, Paths } = await import('expo-file-system');
+  const extension = mimeType === 'image/png' ? 'png' : 'jpg';
+  const nonce = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  const file = new File(Paths.cache, `civicpulse-draft-${captureId}-${nonce}.${extension}`);
+  await file.write(bytes);
+  return {
+    uri: file.uri,
+    cleanup: () => {
+      if (file.exists) file.delete();
+    },
+  };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -309,10 +363,99 @@ function validateReportCategories(value: unknown): ReportCategory[] {
   });
 }
 
+function validateDraftList(value: unknown): CaptureDraft[] {
+  if (!isRecord(value) || !Array.isArray(value.items)) {
+    throw new ApiError('CivicPulse returned an invalid draft list.', 200, 'invalid_response');
+  }
+  return value.items.map((draft) => validateCaptureDraft(draft));
+}
+
+function validateCaptureDraft(value: unknown): CaptureDraft {
+  type DraftCategory = { id: number; name: string } | null;
+  const validCategory = (category: unknown): category is DraftCategory => (
+    category === null
+    || (isRecord(category)
+      && isPositiveSafeInteger(category.id)
+      && typeof category.name === 'string'
+      && category.name.trim().length > 0)
+  );
+  if (!isRecord(value)
+    || !isPositiveSafeInteger(value.id)
+    || typeof value.capture_id !== 'string'
+    || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value.capture_id)
+    || !isIsoTimestamp(value.created_at)
+    || !isIsoTimestamp(value.expires_at)
+    || !isIsoTimestamp(value.captured_at)
+    || !isNullableFiniteNumber(value.latitude)
+    || !isNullableFiniteNumber(value.longitude)
+    || !isNullableFiniteNumber(value.accuracy)
+    || !validCategory(value.category)
+    || !validCategory(value.ai_category)
+    || (value.description !== null && typeof value.description !== 'string')
+    || (value.address !== null && typeof value.address !== 'string')
+    || (value.landmark !== null && typeof value.landmark !== 'string')
+    || (value.ai_class_name !== null && typeof value.ai_class_name !== 'string')
+    || (value.ai_confidence !== null
+      && (typeof value.ai_confidence !== 'number'
+        || !Number.isFinite(value.ai_confidence)
+        || value.ai_confidence < 0
+        || value.ai_confidence > 1))) {
+    throw new ApiError('CivicPulse returned an invalid draft.', 200, 'invalid_response');
+  }
+  return {
+    id: value.id,
+    capture_id: value.capture_id,
+    created_at: value.created_at,
+    expires_at: value.expires_at,
+    captured_at: value.captured_at,
+    latitude: value.latitude,
+    longitude: value.longitude,
+    accuracy: value.accuracy,
+    category: value.category,
+    description: value.description,
+    address: value.address,
+    landmark: value.landmark,
+    ai_category: value.ai_category,
+    ai_class_name: value.ai_class_name,
+    ai_confidence: value.ai_confidence,
+  };
+}
+
+function validateResidentReportList(value: unknown): ResidentReport[] {
+  if (!isRecord(value) || !Array.isArray(value.items)) {
+    throw new ApiError('CivicPulse returned an invalid report list.', 200, 'invalid_response');
+  }
+  return value.items.map((report) => {
+    if (!isRecord(report)
+      || !isPositiveSafeInteger(report.id)
+      || !isRecord(report.category)
+      || !isPositiveSafeInteger(report.category.id)
+      || typeof report.category.name !== 'string'
+      || (report.category.icon !== null && typeof report.category.icon !== 'string')
+      || (report.description !== null && typeof report.description !== 'string')
+      || typeof report.status !== 'string'
+      || !isIsoTimestamp(report.created_at)) {
+      throw new ApiError('CivicPulse returned an invalid report.', 200, 'invalid_response');
+    }
+    return {
+      id: report.id,
+      category: {
+        id: report.category.id,
+        name: report.category.name,
+        icon: report.category.icon,
+      },
+      description: report.description,
+      status: report.status,
+      created_at: report.created_at,
+    };
+  });
+}
+
 export function createApiClient(
   configuredBaseUrl: string | undefined,
   fetcher: typeof fetch = fetch,
   nativeUpload: NativeUploadAdapter = uploadWithExpoFile,
+  privatePhotoCache: PrivatePhotoCacheAdapter = cachePrivateCapturePhoto,
 ) {
   async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
     const url = `${normalizeApiBaseUrl(configuredBaseUrl)}${path}`;
@@ -394,6 +537,67 @@ export function createApiClient(
       },
     },
     captures: {
+      async listDrafts(token: string): Promise<CaptureDraft[]> {
+        return validateDraftList(await request<unknown>('/captures/drafts', { token }));
+      },
+      async downloadPhoto(token: string, captureId: string): Promise<PrivateCapturePhoto> {
+        if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(captureId)) {
+          throw validationError('The capture ID is invalid.');
+        }
+        const url = `${normalizeApiBaseUrl(configuredBaseUrl)}/captures/${encodeURIComponent(captureId)}/photo`;
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 120_000);
+        try {
+          const response = await fetcher(url, {
+            method: 'GET',
+            headers: {
+              Accept: 'image/jpeg, image/png',
+              Authorization: `Bearer ${token}`,
+            },
+            signal: controller.signal,
+          });
+          if (!response.ok) {
+            let data: unknown = null;
+            try {
+              data = await response.json();
+            } catch {
+              data = null;
+            }
+            const error = isRecord(data) && isRecord(data.error) ? data.error : null;
+            throw new ApiError(
+              typeof error?.message === 'string'
+                ? error.message
+                : response.status === 401
+                  ? 'Your resident session has expired. Sign in again to view this private photo.'
+                  : 'The original capture photo is unavailable.',
+              response.status,
+              typeof error?.code === 'string' ? error.code : 'photo_unavailable',
+            );
+          }
+          const mimeType = response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase();
+          if (mimeType !== 'image/jpeg' && mimeType !== 'image/png') {
+            throw new ApiError('CivicPulse returned an unsupported capture photo.', response.status, 'invalid_response');
+          }
+          const bytes = new Uint8Array(await response.arrayBuffer());
+          try {
+            return await privatePhotoCache(captureId, bytes, mimeType);
+          } catch {
+            throw new ApiError('The original capture photo could not be saved for preview.', 0, 'photo_cache_error');
+          }
+        } catch (error) {
+          if (error instanceof ApiError) throw error;
+          if (controller.signal.aborted) {
+            throw new ApiError('The CivicPulse request timed out. It is safe to retry.', 0, 'timeout');
+          }
+          throw new ApiError(
+            'Could not connect to CivicPulse. Check your internet connection and try again.',
+            0,
+            'network_error',
+          );
+        } finally {
+          clearTimeout(timeout);
+        }
+      },
       async uploadCapture(
         token: string,
         capture: CaptureUploadInput,
@@ -466,6 +670,12 @@ export function createApiClient(
           expectedStatuses: [200, 201],
         });
         return validateReportSubmissionResponse(response);
+      },
+    },
+    reports: {
+      async listMine(token: string): Promise<ResidentReport[]> {
+        const response = await request<unknown>('/reports?mine=true&page=1&per_page=200', { token });
+        return validateResidentReportList(response);
       },
     },
   };
