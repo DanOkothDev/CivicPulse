@@ -47,7 +47,7 @@ function isUnauthorized(error: unknown): boolean {
 }
 
 export default function App() {
-  const [screen, setScreen] = useState<ResidentTab | 'camera' | 'sign-in' | 'claim'>('home');
+  const [screen, setScreen] = useState<ResidentTab | 'camera' | 'sign-in'>('home');
   const [notice, setNotice] = useState('');
   const [pendingCount, setPendingCount] = useState(0);
   const [homeCounts, setHomeCounts] = useState<{
@@ -124,8 +124,10 @@ export default function App() {
 
   const handleUnboundCaptureCountChanged = useCallback((count: number) => {
     setUnboundCaptureCount(count);
-    if (count === 0) setScreen((current) => current === 'claim' ? 'home' : current);
-  }, []);
+    if (count === 0 && unboundCaptureCount > 0) {
+      setScreen((current) => current === 'claim' ? 'home' : current);
+    }
+  }, [unboundCaptureCount]);
 
   const restoreSession = useCallback(async () => {
     setAuthMessage('');
@@ -365,20 +367,6 @@ export default function App() {
     ? syncSnapshot
     : null;
 
-  if (screen === 'claim' && accountUserId !== null && session) {
-    return (
-      <ClaimCapturesScreen
-        accountUserId={accountUserId}
-        accountEmail={session.user.email}
-        onBack={() => setScreen('home')}
-        onCapturesChanged={handleUnboundCaptureCountChanged}
-      />
-    );
-  }
-  if (screen === 'claim') {
-    return <SignInScreen onBack={() => setScreen('home')} onSignIn={signIn} />;
-  }
-
   async function confirmCapture(capture: CaptureMetadata): Promise<void> {
     if (savingRef.current) return;
     savingRef.current = true;
@@ -446,6 +434,17 @@ export default function App() {
             syncing={activeSyncSnapshot?.isSyncing ?? false}
             onRetrySync={() => void retrySynchronization()}
           />
+        ) : screen === 'claim' ? (
+          session && accountUserId !== null ? (
+            <ClaimCapturesScreen
+              accountUserId={accountUserId}
+              accountEmail={session.user.email}
+              onBack={() => setScreen('home')}
+              onCapturesChanged={handleUnboundCaptureCountChanged}
+            />
+          ) : (
+            <SignInScreen onBack={() => setScreen('home')} onSignIn={signIn} />
+          )
         ) : screen === 'captures' ? (
           <MyCapturesScreen
             key={accountUserId ?? 'signed-out'}
@@ -476,9 +475,7 @@ export default function App() {
         )}
       </View>
       <ResidentTabBar
-        activeTab={screen === 'home' || screen === 'captures' || screen === 'drafts' || screen === 'reports'
-          ? screen
-          : 'home'}
+        activeTab={screen}
         onSelect={(tab) => setScreen(tab)}
       />
     </View>

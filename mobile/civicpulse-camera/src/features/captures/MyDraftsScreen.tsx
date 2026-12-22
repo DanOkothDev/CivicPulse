@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { ComponentProps, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Image,
@@ -13,8 +13,8 @@ import {
   View,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import { LinearGradient } from 'expo-linear-gradient';
 import { ApiError, type CaptureDraft, type PrivateCapturePhoto, type ReportCategory } from '../../services/apiClient';
-import { colors } from '../../theme/colors';
 import {
   CaptureSubmissionReceiptError,
   type CaptureReportSubmissionFields,
@@ -33,6 +33,15 @@ type MyDraftsScreenProps = {
   ) => Promise<CaptureReportSubmissionResult>;
   onSignIn: () => void;
 };
+
+type IconName = ComponentProps<typeof Ionicons>['name'];
+
+const NAVY = '#06214A';
+const BLUE = '#0859A8';
+const CYAN = '#0CB8E0';
+const MUTED = '#5B7189';
+const RED = '#A52B36';
+const GREEN = '#146C2E';
 
 export default function MyDraftsScreen({
   accountUserId,
@@ -346,6 +355,216 @@ export default function MyDraftsScreen({
   }
 
   const sessionRequired = accountUserId === null || token === null;
+  const submitDisabled = submitting || categoriesLoading || categories.length === 0 || submissionExpired;
+  const refresh = (
+    <RefreshControl refreshing={refreshing} onRefresh={() => void loadDrafts(accountUserId, token, true)} />
+  );
+
+  const primary = (label: string, onPress: () => void, disabled = false, busy = false) => (
+    <Pressable onPress={onPress} disabled={disabled} style={[styles.buttonWrap, disabled && styles.disabled]} accessibilityRole="button" accessibilityLabel={label}>
+      <LinearGradient colors={['#0968B5', '#064A92']} style={styles.button}>
+        {busy ? <ActivityIndicator color="#FFFFFF" /> : <Text style={styles.buttonText}>{label}</Text>}
+      </LinearGradient>
+    </Pressable>
+  );
+  const secondary = (label: string, onPress: () => void) => (
+    <Pressable onPress={onPress} style={[styles.button, styles.secondaryButton]} accessibilityRole="button">
+      <Text style={styles.secondaryText}>{label}</Text>
+    </Pressable>
+  );
+  const stateIcon = (name: IconName, color = BLUE) => (
+    <View style={styles.stateIcon}>
+      <Ionicons name={name} size={40} color={color} />
+    </View>
+  );
+  const successCard = (text: string) => (
+    <View style={styles.successCard}>
+      <Ionicons name="checkmark-circle" size={24} color={GREEN} />
+      <Text accessibilityLiveRegion="polite" style={styles.successText}>{text}</Text>
+    </View>
+  );
+  const field = (label: string, value: string, onChange: (next: string) => void, max: number, multiline = false) => (
+    <View>
+      <View style={styles.fieldHeader}>
+        <Text style={styles.fieldLabel}>{label}</Text>
+        <Text style={styles.count}>{value.length}/{max}</Text>
+      </View>
+      <TextInput value={value} onChangeText={onChange} editable={!submitting} maxLength={max} multiline={multiline} style={[styles.input, multiline && styles.multiline]} accessibilityLabel={`Report ${label.toLowerCase()}`} />
+    </View>
+  );
+
+  function renderDetail(draft: CaptureDraft) {
+    const confidence = draft.ai_confidence !== null ? ` · ${Math.round(draft.ai_confidence * 100)}%` : '';
+    const aiName = draft.ai_category?.name ?? draft.ai_class_name;
+    const hasLocation = draft.latitude !== null && draft.longitude !== null;
+    const details: [IconName, string, string | null][] = [
+      ['calendar-outline', 'Created', new Date(draft.created_at).toLocaleString()],
+      ['hourglass-outline', 'Expires', new Date(draft.expires_at).toLocaleString()],
+      ['pricetag-outline', 'Draft category', draft.category?.name ?? null],
+      ['location-outline', 'Coordinates', hasLocation ? `${draft.latitude!.toFixed(6)}, ${draft.longitude!.toFixed(6)}` : null],
+      ['locate-outline', 'Location accuracy', draft.accuracy !== null ? `±${Math.round(draft.accuracy)} m` : null],
+      ['sparkles-outline', draft.ai_category ? 'AI-detected category' : 'AI classification', aiName ? `${aiName}${confidence}` : null],
+      ['chatbox-outline', 'Draft note', draft.description || null],
+    ];
+
+    return (
+      <ScrollView contentContainerStyle={styles.page} keyboardShouldPersistTaps="handled">
+        <View style={styles.photoContainer}>
+          {photo ? (
+            <Pressable onPress={() => setPhotoExpanded(true)} accessibilityRole="button" accessibilityLabel="Inspect original capture photo">
+              <Image source={{ uri: photo.uri }} style={styles.photo} resizeMode="cover" />
+              <View style={styles.expandChip}>
+                <Ionicons name="expand" size={18} color="#FFFFFF" />
+              </View>
+            </Pressable>
+          ) : (
+            <View style={styles.photoState}>
+              {photoLoading ? (
+                <>
+                  <ActivityIndicator size="large" color={BLUE} />
+                  <Text style={styles.stateText}>Loading original photo…</Text>
+                </>
+              ) : (
+                <>
+                  <Ionicons name="image-outline" size={42} color={MUTED} />
+                  <Text style={styles.stateText}>{photoError || 'Original photo unavailable.'}</Text>
+                  {photoSessionExpired ? secondary('Sign in again', onSignIn) : null}
+                  {secondary('Retry photo', () => void loadPhoto(draft))}
+                </>
+              )}
+            </View>
+          )}
+        </View>
+
+        <View style={styles.card}>
+          <View style={styles.badge}>
+            <Text style={styles.badgeText}>Private draft · awaiting your review</Text>
+          </View>
+          <Text style={styles.cardHeading}>Captured {new Date(draft.captured_at).toLocaleString()}</Text>
+          {details.map(([icon, label, value]) => (value ? (
+            <View key={label} style={styles.detailRow}>
+              <View style={styles.detailIcon}>
+                <Ionicons name={icon} size={18} color={BLUE} />
+              </View>
+              <View style={styles.flex}>
+                <Text style={styles.meta}>{label}</Text>
+                <Text style={styles.detailValue}>{value}</Text>
+              </View>
+            </View>
+          ) : null))}
+        </View>
+        {!hasLocation ? <Text style={styles.errorText}>No saved location is available for this draft.</Text> : null}
+
+        {submittedReportId !== null ? (
+          successCard(submissionNotice || `Report #${submittedReportId} was submitted.`)
+        ) : (
+          <View style={styles.card}>
+            <Text style={styles.formTitle}>Submit as an official report</Text>
+            <Text style={styles.helper}>Review the details, select a category, then deliberately submit this draft. It will not be published until you submit.</Text>
+            {submissionNotice ? successCard(submissionNotice) : null}
+            <Text style={[styles.fieldLabel, styles.categoryLabel]}>Category</Text>
+            {categoriesLoading ? (
+              <ActivityIndicator color={BLUE} />
+            ) : categoriesError ? (
+              <View>
+                <Text accessibilityLiveRegion="polite" style={styles.errorText}>{categoriesError}</Text>
+                {secondary('Retry categories', () => void loadCategories())}
+              </View>
+            ) : (
+              <View style={styles.chips}>
+                {categories.map((category) => {
+                  const selected = selectedCategoryId === category.id;
+                  return (
+                    <Pressable
+                      key={category.id}
+                      onPress={() => setSelectedCategoryId(category.id)}
+                      disabled={submitting}
+                      style={[styles.chip, selected && styles.chipSelected]}
+                      accessibilityRole="radio"
+                      accessibilityState={{ selected }}
+                    >
+                      {selected ? <Ionicons name="checkmark" size={16} color="#FFFFFF" /> : null}
+                      <Text style={[styles.chipText, selected && styles.chipTextSelected]}>{category.name}</Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            )}
+            {field('Description', description, setDescription, 500, true)}
+            {field('Address', address, setAddress, 255)}
+            {field('Landmark', landmark, setLandmark, 120)}
+            {submissionError ? <Text accessibilityLiveRegion="polite" style={styles.errorText}>{submissionError}</Text> : null}
+            {primary('Submit Report', () => void submitDraft(), submitDisabled, submitting)}
+          </View>
+        )}
+      </ScrollView>
+    );
+  }
+
+  function renderBody() {
+    if (sessionRequired) {
+      return (
+        <View style={styles.state}>
+          {stateIcon('lock-closed')}
+          <Text style={styles.stateTitle}>Sign in to view your private drafts</Text>
+          {primary('Sign in', onSignIn)}
+        </View>
+      );
+    }
+    if (selectedDraft) return renderDetail(selectedDraft);
+    if (loading) {
+      return (
+        <View style={styles.state}>
+          <ActivityIndicator size="large" color={BLUE} />
+          <Text style={styles.stateText}>Loading your private drafts…</Text>
+        </View>
+      );
+    }
+    if (loadError) {
+      return (
+        <View style={styles.state}>
+          {stateIcon('alert-circle', RED)}
+          <Text accessibilityLiveRegion="polite" style={styles.stateText}>{loadError}</Text>
+          {loadError.includes('Sign in again') ? secondary('Sign in again', onSignIn) : null}
+          {primary('Retry', () => void loadDrafts(accountUserId, token))}
+        </View>
+      );
+    }
+    if (drafts.length === 0) {
+      return (
+        <ScrollView contentContainerStyle={styles.state} refreshControl={refresh}>
+          {stateIcon('document-text')}
+          <Text style={styles.stateTitle}>No private drafts</Text>
+          <Text style={styles.stateText}>Uploaded captures that are still within their review period will appear here. Drafts are not official reports.</Text>
+        </ScrollView>
+      );
+    }
+    return (
+      <ScrollView contentContainerStyle={styles.page} refreshControl={refresh}>
+        {drafts.map((draft) => (
+          <Pressable
+            key={draft.id}
+            onPress={() => selectDraft(draft)}
+            style={({ pressed }) => [styles.card, styles.draftCard, pressed && styles.pressed]}
+            accessibilityRole="button"
+            accessibilityLabel={`Review private draft captured ${new Date(draft.captured_at).toLocaleString()}`}
+          >
+            <LinearGradient colors={['#12C6E4', '#0968B5']} style={styles.draftIcon}>
+              <Ionicons name="document-text" size={28} color="#FFFFFF" />
+            </LinearGradient>
+            <View style={styles.flex}>
+              <Text style={styles.cardHeading}>{draft.ai_category?.name ?? draft.ai_class_name ?? 'Private capture draft'}</Text>
+              <Text style={styles.meta}>Captured {new Date(draft.captured_at).toLocaleString()}</Text>
+              <View style={styles.badge}>
+                <Text style={styles.badgeText}>Expires {new Date(draft.expires_at).toLocaleDateString()}</Text>
+              </View>
+            </View>
+            <Ionicons name="chevron-forward" size={20} color={NAVY} />
+          </Pressable>
+        ))}
+      </ScrollView>
+    );
+  }
 
   return (
     <SafeAreaView style={styles.safeArea}>
@@ -353,208 +572,13 @@ export default function MyDraftsScreen({
         <View style={styles.header}>
           {selectedDraft ? (
             <Pressable onPress={closeDraft} disabled={submitting} style={styles.backButton} accessibilityRole="button" accessibilityLabel="Back to drafts">
-              <Ionicons name="arrow-back" size={23} color={colors.primaryDark} />
+              <Ionicons name="chevron-back" size={24} color={NAVY} />
             </Pressable>
           ) : null}
-          <View style={styles.headerCopy}>
-            <Text style={styles.title}>{selectedDraft ? 'Review Draft' : 'My Drafts'}</Text>
-            {!selectedDraft ? <Text style={styles.subtitle}>Private captures awaiting your review</Text> : null}
-          </View>
+          <Text style={styles.title}>{selectedDraft ? 'Review Draft' : 'My Drafts'}</Text>
+          {!selectedDraft ? <Text style={styles.subtitle}>Private captures awaiting your review</Text> : null}
         </View>
-
-        {sessionRequired ? (
-          <View style={styles.stateContainer}>
-            <Ionicons name="lock-closed-outline" size={46} color={colors.primary} />
-            <Text style={styles.stateTitle}>Sign in to view your private drafts</Text>
-            <Pressable onPress={onSignIn} style={styles.primaryButton} accessibilityRole="button">
-              <Text style={styles.primaryButtonText}>Sign in</Text>
-            </Pressable>
-          </View>
-        ) : selectedDraft ? (
-          <ScrollView contentContainerStyle={styles.detailContent}>
-            <View style={styles.photoContainer}>
-              {photo ? (
-                <Pressable onPress={() => setPhotoExpanded(true)} accessibilityRole="button" accessibilityLabel="Inspect original capture photo">
-                  <Image source={{ uri: photo.uri }} style={styles.photo} resizeMode="contain" />
-                </Pressable>
-              ) : photoLoading ? (
-                <View style={styles.photoState}>
-                  <ActivityIndicator size="large" color={colors.primary} />
-                  <Text style={styles.stateText}>Loading original photo…</Text>
-                </View>
-              ) : (
-                <View style={styles.photoState}>
-                  <Ionicons name="image-outline" size={42} color={colors.muted} />
-                  <Text style={styles.stateText}>{photoError || 'Original photo unavailable.'}</Text>
-                  {photoSessionExpired ? (
-                    <Pressable onPress={onSignIn} style={styles.secondaryButton} accessibilityRole="button">
-                      <Text style={styles.secondaryButtonText}>Sign in again</Text>
-                    </Pressable>
-                  ) : null}
-                  <Pressable onPress={() => void loadPhoto(selectedDraft)} style={styles.primaryButton} accessibilityRole="button">
-                    <Text style={styles.primaryButtonText}>Retry photo</Text>
-                  </Pressable>
-                </View>
-              )}
-            </View>
-            <Text style={styles.detailDate}>Captured {new Date(selectedDraft.captured_at).toLocaleString()}</Text>
-            <View style={styles.detailsCard}>
-              <DetailRow label="Draft status" value="Private draft · awaiting your review" />
-              <DetailRow label="Created" value={new Date(selectedDraft.created_at).toLocaleString()} />
-              {selectedDraft.category ? (
-                <DetailRow label="Draft category" value={selectedDraft.category.name} />
-              ) : null}
-              <DetailRow label="Expires" value={new Date(selectedDraft.expires_at).toLocaleString()} last={selectedDraft.latitude === null && selectedDraft.longitude === null && selectedDraft.ai_category === null && selectedDraft.ai_class_name === null} />
-              {selectedDraft.latitude !== null && selectedDraft.longitude !== null ? (
-                <DetailRow
-                  label="Coordinates"
-                  value={`${selectedDraft.latitude.toFixed(6)}, ${selectedDraft.longitude.toFixed(6)}`}
-                  last={selectedDraft.accuracy === null && selectedDraft.ai_category === null && selectedDraft.ai_class_name === null}
-                />
-              ) : null}
-              {selectedDraft.accuracy !== null ? (
-                <DetailRow
-                  label="Location accuracy"
-                  value={`±${Math.round(selectedDraft.accuracy)} m`}
-                  last={selectedDraft.ai_category === null && selectedDraft.ai_class_name === null}
-                />
-              ) : null}
-              {selectedDraft.ai_category ? (
-                <DetailRow
-                  label="AI-detected category"
-                  value={`${selectedDraft.ai_category.name}${selectedDraft.ai_confidence !== null ? ` · ${Math.round(selectedDraft.ai_confidence * 100)}%` : ''}`}
-                  last
-                />
-              ) : selectedDraft.ai_class_name ? (
-                <DetailRow
-                  label="AI classification"
-                  value={`${selectedDraft.ai_class_name}${selectedDraft.ai_confidence !== null ? ` · ${Math.round(selectedDraft.ai_confidence * 100)}%` : ''}`}
-                  last
-                />
-              ) : null}
-              {selectedDraft.description ? <DetailRow label="Draft note" value={selectedDraft.description} /> : null}
-            </View>
-            {selectedDraft.latitude === null || selectedDraft.longitude === null ? (
-              <Text style={styles.errorText}>No saved location is available for this draft.</Text>
-            ) : null}
-
-            {submittedReportId !== null ? (
-              <View style={styles.successCard}>
-                <Ionicons name="checkmark-circle" size={22} color={colors.success} />
-                <Text accessibilityLiveRegion="polite" style={styles.successText}>
-                  {submissionNotice || `Report #${submittedReportId} was submitted.`}
-                </Text>
-              </View>
-            ) : (
-              <View style={styles.form}>
-                <Text style={styles.formTitle}>Submit as an official report</Text>
-                <Text style={styles.helperText}>Review the details, select a category, then deliberately submit this draft. It will not be published until you submit.</Text>
-                {submissionNotice ? (
-                  <View style={styles.successCard}>
-                    <Ionicons name="checkmark-circle" size={22} color={colors.success} />
-                    <Text accessibilityLiveRegion="polite" style={styles.successText}>{submissionNotice}</Text>
-                  </View>
-                ) : null}
-                <Text style={styles.fieldLabel}>Category</Text>
-                {categoriesLoading ? (
-                  <ActivityIndicator color={colors.primary} />
-                ) : categoriesError ? (
-                  <View>
-                    <Text accessibilityLiveRegion="polite" style={styles.errorText}>{categoriesError}</Text>
-                    <Pressable onPress={() => void loadCategories()} style={styles.secondaryButton} accessibilityRole="button">
-                      <Text style={styles.secondaryButtonText}>Retry categories</Text>
-                    </Pressable>
-                  </View>
-                ) : (
-                  <View style={styles.categoryList}>
-                    {categories.map((category) => (
-                      <Pressable
-                        key={category.id}
-                        onPress={() => setSelectedCategoryId(category.id)}
-                        disabled={submitting}
-                        style={[styles.categoryOption, selectedCategoryId === category.id && styles.categorySelected]}
-                        accessibilityRole="radio"
-                        accessibilityState={{ selected: selectedCategoryId === category.id }}
-                      >
-                        <Text style={styles.categoryName}>{category.name}</Text>
-                        {selectedCategoryId === category.id
-                          ? <Ionicons name="checkmark-circle" size={20} color={colors.primary} />
-                          : null}
-                      </Pressable>
-                    ))}
-                  </View>
-                )}
-                <Text style={styles.fieldLabel}>Description</Text>
-                <TextInput value={description} onChangeText={setDescription} editable={!submitting} maxLength={500} multiline style={[styles.input, styles.multiline]} accessibilityLabel="Report description" />
-                <Text style={styles.characterCount}>{description.length}/500</Text>
-                <Text style={styles.fieldLabel}>Address</Text>
-                <TextInput value={address} onChangeText={setAddress} editable={!submitting} maxLength={255} style={styles.input} accessibilityLabel="Report address" />
-                <Text style={styles.characterCount}>{address.length}/255</Text>
-                <Text style={styles.fieldLabel}>Landmark</Text>
-                <TextInput value={landmark} onChangeText={setLandmark} editable={!submitting} maxLength={120} style={styles.input} accessibilityLabel="Report landmark" />
-                <Text style={styles.characterCount}>{landmark.length}/120</Text>
-                {submissionError ? <Text accessibilityLiveRegion="polite" style={styles.errorText}>{submissionError}</Text> : null}
-                <Pressable
-                  onPress={() => void submitDraft()}
-                  disabled={submitting || categoriesLoading || categories.length === 0 || submissionExpired}
-                  style={[styles.primaryButton, (submitting || categoriesLoading || categories.length === 0 || submissionExpired) && styles.disabled]}
-                  accessibilityRole="button"
-                >
-                  {submitting
-                    ? <ActivityIndicator color="#FFFFFF" />
-                    : <Text style={styles.primaryButtonText}>Submit Report</Text>}
-                </Pressable>
-              </View>
-            )}
-          </ScrollView>
-        ) : loading ? (
-          <View style={styles.stateContainer}>
-            <ActivityIndicator size="large" color={colors.primary} />
-            <Text style={styles.stateText}>Loading your private drafts…</Text>
-          </View>
-        ) : loadError ? (
-          <View style={styles.stateContainer}>
-            <Ionicons name="alert-circle-outline" size={42} color="#A52B36" />
-            <Text accessibilityLiveRegion="polite" style={styles.stateText}>{loadError}</Text>
-            {loadError.includes('Sign in again') ? (
-              <Pressable onPress={onSignIn} style={styles.secondaryButton} accessibilityRole="button">
-                <Text style={styles.secondaryButtonText}>Sign in again</Text>
-              </Pressable>
-            ) : null}
-            <Pressable onPress={() => void loadDrafts(accountUserId, token)} style={styles.primaryButton} accessibilityRole="button">
-              <Text style={styles.primaryButtonText}>Retry</Text>
-            </Pressable>
-          </View>
-        ) : drafts.length === 0 ? (
-          <ScrollView
-            contentContainerStyle={styles.stateContainer}
-            refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void loadDrafts(accountUserId, token, true)} />}
-          >
-            <Ionicons name="document-text-outline" size={54} color={colors.primary} />
-            <Text style={styles.stateTitle}>No private drafts</Text>
-            <Text style={styles.stateText}>Uploaded captures that are still within their review period will appear here. Drafts are not official reports.</Text>
-          </ScrollView>
-        ) : (
-          <ScrollView
-            contentContainerStyle={styles.list}
-            refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void loadDrafts(accountUserId, token, true)} />}
-          >
-            {drafts.map((draft) => (
-              <Pressable key={draft.id} onPress={() => selectDraft(draft)} style={styles.draftCard} accessibilityRole="button" accessibilityLabel={`Review private draft captured ${new Date(draft.captured_at).toLocaleString()}`}>
-                <View style={styles.draftIcon}>
-                  <Ionicons name="image-outline" size={25} color={colors.primary} />
-                </View>
-                <View style={styles.draftCopy}>
-                  <Text style={styles.draftTitle}>{draft.ai_category?.name ?? draft.ai_class_name ?? 'Private capture draft'}</Text>
-                  <Text style={styles.draftStatus}>Private draft · awaiting review</Text>
-                  <Text style={styles.draftDate}>Captured {new Date(draft.captured_at).toLocaleString()}</Text>
-                  <Text style={styles.draftDate}>Expires {new Date(draft.expires_at).toLocaleString()}</Text>
-                </View>
-                <Ionicons name="chevron-forward" size={20} color={colors.muted} />
-              </Pressable>
-            ))}
-          </ScrollView>
-        )}
+        {renderBody()}
       </View>
 
       <Modal visible={photoExpanded && photo !== null} transparent animationType="fade" onRequestClose={() => setPhotoExpanded(false)}>
@@ -569,62 +593,58 @@ export default function MyDraftsScreen({
   );
 }
 
-function DetailRow({ label, value, last = false }: { label: string; value: string; last?: boolean }) {
-  return (
-    <View style={[styles.detailRow, last && styles.lastDetailRow]}>
-      <Text style={styles.detailLabel}>{label}</Text>
-      <Text style={styles.detailValue}>{value}</Text>
-    </View>
-  );
-}
+const shadow = { elevation: 3, shadowColor: '#0D418F', shadowOpacity: 0.12, shadowRadius: 10, shadowOffset: { width: 0, height: 4 } };
 
 const styles = StyleSheet.create({
-  safeArea: { flex: 1, backgroundColor: colors.background },
+  safeArea: { flex: 1, backgroundColor: '#E6F6FD' },
   content: { flex: 1, width: '100%', maxWidth: 600, alignSelf: 'center' },
-  header: { minHeight: 72, paddingHorizontal: 16, flexDirection: 'row', alignItems: 'center', borderBottomWidth: 1, borderBottomColor: colors.border },
-  backButton: { width: 42, height: 42, borderRadius: 21, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.paleBlue, marginRight: 12 },
-  headerCopy: { flex: 1 },
-  title: { color: colors.text, fontSize: 20, fontWeight: '800' },
-  subtitle: { color: colors.muted, fontSize: 12, marginTop: 2 },
-  stateContainer: { flexGrow: 1, padding: 28, alignItems: 'center', justifyContent: 'center', gap: 13 },
-  stateTitle: { color: colors.text, fontSize: 18, fontWeight: '800', textAlign: 'center' },
-  stateText: { color: colors.muted, fontSize: 14, lineHeight: 21, textAlign: 'center' },
-  list: { padding: 14, gap: 10 },
-  draftCard: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 13, borderRadius: 14, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border },
-  draftIcon: { width: 44, height: 44, borderRadius: 13, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.paleBlue },
-  draftCopy: { flex: 1, gap: 3 },
-  draftTitle: { color: colors.text, fontSize: 15, fontWeight: '800' },
-  draftStatus: { color: colors.primary, fontSize: 12, fontWeight: '700' },
-  draftDate: { color: colors.muted, fontSize: 11 },
-  detailContent: { padding: 16, paddingBottom: 28, gap: 12 },
-  photoContainer: { minHeight: 230, backgroundColor: '#07131D', borderRadius: 12, overflow: 'hidden' },
+  flex: { flex: 1 },
+  header: { paddingHorizontal: 20, paddingTop: 36, paddingBottom: 8 },
+  backButton: { width: 44, height: 44, borderRadius: 14, alignItems: 'center', justifyContent: 'center', backgroundColor: '#FFFFFF', marginBottom: 16, ...shadow },
+  title: { color: NAVY, fontSize: 28, fontWeight: '800', letterSpacing: -0.4 },
+  subtitle: { color: MUTED, fontSize: 15, marginTop: 4 },
+  page: { padding: 20, paddingTop: 12, gap: 14 },
+  card: { padding: 16, borderRadius: 22, backgroundColor: '#FFFFFF', ...shadow },
+  draftCard: { flexDirection: 'row', alignItems: 'center', gap: 14 },
+  pressed: { opacity: 0.85 },
+  draftIcon: { width: 58, height: 58, borderRadius: 18, alignItems: 'center', justifyContent: 'center' },
+  cardHeading: { color: NAVY, fontSize: 16, fontWeight: '800', marginBottom: 4 },
+  meta: { color: MUTED, fontSize: 12 },
+  badge: { alignSelf: 'flex-start', marginTop: 6, marginBottom: 6, paddingHorizontal: 10, paddingVertical: 4, borderRadius: 12, backgroundColor: '#E0F5FC' },
+  badgeText: { color: BLUE, fontSize: 11, fontWeight: '700' },
+  photoContainer: { borderRadius: 22, overflow: 'hidden', backgroundColor: '#FFFFFF' },
   photo: { height: 300, width: '100%' },
-  photoState: { flex: 1, minHeight: 230, alignItems: 'center', justifyContent: 'center', gap: 12, padding: 18 },
-  detailDate: { color: colors.text, fontSize: 15, fontWeight: '700' },
-  detailsCard: { paddingHorizontal: 14, borderRadius: 14, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border },
-  detailRow: { minHeight: 48, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12, paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: colors.border },
-  lastDetailRow: { borderBottomWidth: 0 },
-  detailLabel: { color: colors.muted, fontSize: 13, flexShrink: 0 },
-  detailValue: { flexShrink: 1, color: colors.text, fontSize: 13, fontWeight: '700', textAlign: 'right' },
-  form: { padding: 14, borderRadius: 14, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border },
-  formTitle: { color: colors.text, fontSize: 17, fontWeight: '800' },
-  helperText: { color: colors.muted, fontSize: 12, lineHeight: 18, paddingVertical: 8 },
-  fieldLabel: { color: colors.text, fontSize: 13, fontWeight: '700', marginTop: 12, marginBottom: 6 },
-  categoryList: { gap: 6 },
-  categoryOption: { minHeight: 44, paddingHorizontal: 12, borderWidth: 1, borderColor: colors.border, borderRadius: 9, backgroundColor: colors.surface, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  categorySelected: { borderColor: colors.primary, backgroundColor: colors.paleBlue },
-  categoryName: { color: colors.text, fontSize: 14, fontWeight: '600' },
-  input: { minHeight: 44, borderWidth: 1, borderColor: colors.border, borderRadius: 9, paddingHorizontal: 11, paddingVertical: 9, color: colors.text, backgroundColor: colors.surface, fontSize: 14 },
-  multiline: { minHeight: 88, textAlignVertical: 'top' },
-  characterCount: { color: colors.muted, fontSize: 11, textAlign: 'right', marginTop: 3 },
-  errorText: { color: '#A52B36', fontSize: 13, lineHeight: 19, paddingVertical: 8 },
-  primaryButton: { minHeight: 44, paddingHorizontal: 17, paddingVertical: 11, borderRadius: 10, backgroundColor: colors.primary, alignItems: 'center', justifyContent: 'center', marginTop: 10 },
-  primaryButtonText: { color: '#FFFFFF', fontSize: 14, fontWeight: '700' },
-  secondaryButton: { minHeight: 40, paddingHorizontal: 15, paddingVertical: 9, borderRadius: 10, backgroundColor: colors.paleBlue, alignItems: 'center', justifyContent: 'center', marginTop: 8 },
-  secondaryButtonText: { color: colors.primaryDark, fontSize: 13, fontWeight: '700' },
-  disabled: { opacity: 0.55 },
-  successCard: { flexDirection: 'row', alignItems: 'center', gap: 9, padding: 13, borderRadius: 12, backgroundColor: colors.successBackground },
-  successText: { flex: 1, color: colors.success, fontSize: 13, lineHeight: 19, fontWeight: '700' },
+  expandChip: { position: 'absolute', right: 12, bottom: 12, padding: 9, borderRadius: 14, backgroundColor: 'rgba(6,33,74,0.8)' },
+  photoState: { minHeight: 240, alignItems: 'center', justifyContent: 'center', gap: 10, padding: 18 },
+  detailRow: { flexDirection: 'row', alignItems: 'center', gap: 12, marginTop: 14 },
+  detailIcon: { width: 36, height: 36, borderRadius: 12, alignItems: 'center', justifyContent: 'center', backgroundColor: '#EAF5FD' },
+  detailValue: { color: NAVY, fontSize: 14, fontWeight: '700', marginTop: 2 },
+  formTitle: { color: NAVY, fontSize: 19, fontWeight: '800' },
+  helper: { color: MUTED, fontSize: 13, lineHeight: 19, marginTop: 6, marginBottom: 4 },
+  fieldHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 16, marginBottom: 7 },
+  fieldLabel: { color: NAVY, fontSize: 13, fontWeight: '700' },
+  categoryLabel: { marginTop: 12, marginBottom: 8 },
+  count: { color: MUTED, fontSize: 11 },
+  chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  chip: { minHeight: 42, flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 16, borderRadius: 21, backgroundColor: '#EAF5FD' },
+  chipSelected: { backgroundColor: BLUE },
+  chipText: { color: NAVY, fontSize: 13, fontWeight: '600' },
+  chipTextSelected: { color: '#FFFFFF' },
+  input: { minHeight: 48, borderRadius: 14, paddingHorizontal: 14, paddingVertical: 11, color: NAVY, backgroundColor: '#F2F8FD', borderWidth: 1, borderColor: '#DCEAF5', fontSize: 14 },
+  multiline: { minHeight: 96, textAlignVertical: 'top' },
+  errorText: { color: RED, fontSize: 13, lineHeight: 19, paddingVertical: 8 },
+  buttonWrap: { alignSelf: 'stretch', marginTop: 16 },
+  button: { minHeight: 50, borderRadius: 25, paddingHorizontal: 22, alignItems: 'center', justifyContent: 'center' },
+  buttonText: { color: '#FFFFFF', fontSize: 15, fontWeight: '700' },
+  secondaryButton: { minHeight: 44, marginTop: 8, backgroundColor: '#E0F0FA' },
+  secondaryText: { color: BLUE, fontSize: 13, fontWeight: '700' },
+  disabled: { opacity: 0.5 },
+  state: { flexGrow: 1, padding: 32, alignItems: 'center', justifyContent: 'center', gap: 12 },
+  stateIcon: { width: 88, height: 88, borderRadius: 30, alignItems: 'center', justifyContent: 'center', backgroundColor: '#FFFFFF', ...shadow },
+  stateTitle: { color: NAVY, fontSize: 19, fontWeight: '800', textAlign: 'center' },
+  stateText: { color: MUTED, fontSize: 14, lineHeight: 21, textAlign: 'center' },
+  successCard: { flexDirection: 'row', alignItems: 'center', gap: 10, marginTop: 8, padding: 14, borderRadius: 16, backgroundColor: '#DCF5E6' },
+  successText: { flex: 1, color: GREEN, fontSize: 13, lineHeight: 19, fontWeight: '700' },
   modal: { flex: 1, backgroundColor: '#000000', alignItems: 'center', justifyContent: 'center' },
   modalClose: { position: 'absolute', top: 45, right: 18, zIndex: 1, padding: 8 },
   expandedPhoto: { width: '100%', height: '85%' },
