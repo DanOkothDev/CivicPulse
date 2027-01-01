@@ -85,6 +85,47 @@ def test_admin_can_set_and_clear_area_boundary(client, app, token_for):
         db.session.commit()
 
 
+def test_areas_include_county_id_and_handle_null_county(client, app, token_for):
+    headers = {'Authorization': 'Bearer ' + token_for('admin')}
+    county = client.get('/api/v1/counties').json[0]
+    assigned_name = f'County ward {uuid.uuid4().hex}'
+    unassigned_name = f'Unassigned ward {uuid.uuid4().hex}'
+
+    assigned = client.post(
+        '/api/v1/areas',
+        json={'name': assigned_name, 'county_id': county['id']},
+        headers=headers,
+    )
+    unassigned = client.post(
+        '/api/v1/areas',
+        json={'name': unassigned_name},
+        headers=headers,
+    )
+    assert assigned.status_code == 201
+    assert unassigned.status_code == 201
+    assert assigned.json['county_id'] == county['id']
+    assert unassigned.json['county_id'] is None
+
+    rows = {row['id']: row for row in client.get('/api/v1/areas').json}
+    assert rows[assigned.json['id']] == {
+        'id': assigned.json['id'],
+        'name': assigned_name,
+        'county_id': county['id'],
+        'boundary': None,
+    }
+    assert rows[unassigned.json['id']] == {
+        'id': unassigned.json['id'],
+        'name': unassigned_name,
+        'county_id': None,
+        'boundary': None,
+    }
+
+    with app.app_context():
+        db.session.delete(db.session.get(Area, assigned.json['id']))
+        db.session.delete(db.session.get(Area, unassigned.json['id']))
+        db.session.commit()
+
+
 def test_admin_cannot_create_official_accounts_through_role_updates(client, app, token_for, make_user):
     email, _ = make_user('resident')
     with app.app_context():

@@ -1,461 +1,248 @@
 import React, { useEffect } from "react";
-import { NavLink, Link, useLocation } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
 import {
+  Home,
+  LayoutGrid,
+  UsersRound,
+  Users,
+  BarChart3,
+  MapPinned,
+  Map as MapIcon,
+  Settings,
+  Bell,
+  Shield,
+  ChevronDown,
+  ChevronsLeft,
   LayoutDashboard,
   PlusCircle,
-  Map as MapIcon,
   FileText,
   CheckSquare,
-  BarChart3,
-  Building,
-  User,
-  Bell,
-  Home,
   Trophy,
-  UsersRound,
 } from "lucide-react";
 import { useAuth } from "../../context/AuthContext";
 import { useNotifications } from "../../context/NotificationContext";
+import { HEAD_ART, FOOT_ART } from "./sidebarArt";
 
-/*
-  Theme (taken from reference landing page)
-  mint background   #E6F5F8
-  light cyan        #7FD0E0
-  bright cyan       #38C6DC
-  mid blue          #1B8FC0
-  deep blue         #0B5A9C
-  soft grey text    #5F5F5F
-*/
+// Measurements are in reference-screenshot pixels; SCALE fits them into the w-64 (256px) column.
+const SCALE = 240 / 318;
 
-const GRADIENT = "bg-gradient-to-br from-[#38C6DC] to-[#0B5A9C]";
+const CSS = `
+.cp-wrap{zoom:${SCALE};width:318px;height:100%;position:relative}
+.cp-side{width:318px;height:100%;display:flex;flex-direction:column;position:relative;
+  border-radius:22px;overflow:hidden;color:#fff;font-family:Roboto,system-ui,sans-serif;
+  background:linear-gradient(180deg,#0f4478 0,#0a315b 345px,#092c55 60%,#082449 100%);
+  box-shadow:0 8px 28px rgba(11,60,110,.28)}
+.cp-scroll{flex:1;overflow-y:auto;scrollbar-width:none;position:relative;padding-bottom:84px}
+.cp-head{height:341px;position:relative;background-size:318px 341px}
+.cp-title{position:absolute;left:26px;top:94px;font:800 31px/36px Montserrat,sans-serif;letter-spacing:-.3px}
+.cp-tag{position:absolute;left:26px;top:133px;font-size:17px;line-height:23.5px;color:#e3edf8}
+.cp-label{font-size:13px;font-weight:700;letter-spacing:1.1px;text-transform:uppercase;color:#a9c4e2}
+.cp-role{position:absolute;left:22px;top:212px;width:274px;height:98px}
+.cp-role .cp-label{position:absolute;left:19px;top:16px}
+.cp-shield{position:absolute;left:19px;top:46px;width:32px;height:32px;border-radius:50%;background:#0d5796;display:grid;place-items:center}
+.cp-role b{position:absolute;left:65px;top:52px;font-size:17px;line-height:20px;text-transform:capitalize}
+.cp-chev{position:absolute;right:16px;top:52px}
+.cp-item{display:flex;align-items:center;height:43px;padding-left:40px;gap:23px;font-size:16px;font-weight:500;color:#fff;position:relative}
+.cp-item:hover{background:rgba(255,255,255,.07)}
+.cp-item svg{flex:none}
+.cp-item:focus-visible{outline:2px solid #38c6dc;outline-offset:-2px}
+.cp-home{height:48px;margin-top:0;background:linear-gradient(90deg,#125089,#0b325c)}
+.cp-group{padding:17px 0 0 27px;height:45px}
+.cp-item.on{margin:0 12px 4px 10px;height:54px;padding-left:30px;border-radius:7px 27px 27px 7px;
+  background:linear-gradient(90deg,#0e4a86,#1463a6);box-shadow:inset 7px 0 0 #1fa9ee}
+.cp-rule{height:1px;background:rgba(169,196,226,.3);margin:15px 27px 0}
+.cp-dot{position:absolute;left:268px;width:11px;height:11px;border-radius:50%;background:#fb6b78}
+.cp-foot{position:absolute;left:0;bottom:0;width:318px;height:79px;background-size:318px 79px;pointer-events:none;
+  text-align:center;font-size:14px;line-height:20px;padding-top:51px;box-sizing:border-box;color:#b7cbe3}
+.cp-toggle{position:absolute;left:279px;top:31px;width:44px;height:44px;border:0;border-radius:50%;background:#0a3763;
+  color:#fff;display:grid;place-items:center;cursor:pointer;z-index:2}
+`;
 
-export default function Sidebar({ isOpen, onClose }) {
+export default function Sidebar({ isOpen, onClose, onCollapse }) {
   const { user, role } = useAuth();
   const { unreadCount } = useNotifications();
-  const location = useLocation();
+  const { pathname, search } = useLocation();
 
-  // Navigation definition strictly tailored to the 4 roles
-  const isResident = role === "resident";
-  const isVerifier = role === "verifier";
-  const isAuthority = role === "authority";
   const isAdmin = role === "admin";
-  const isNationalAdmin = isAdmin && user?.county_id == null;
-  const adminTab = new URLSearchParams(location.search).get('tab');
-  const adminPath = location.pathname === '/admin';
-  const workspaceActive = adminPath && !['invite', 'analytics', 'users'].includes(adminTab);
-  const adminNavClass = (active) => `flex cursor-pointer items-center gap-3 rounded-2xl px-3 py-2.5 text-xs font-bold transition-colors ${active ? `${GRADIENT} text-white shadow-md` : 'text-[#5F5F5F] hover:bg-white/80 hover:text-[#0B5A9C]'}`;
+  const isNational = isAdmin && user?.county_id == null;
+  const tab = new URLSearchParams(search).get("tab");
 
-  // Load Montserrat font dynamically
   useEffect(() => {
-    if (document.getElementById("montserrat-font")) return;
+    if (document.getElementById("sidebar-fonts")) return;
     const link = document.createElement("link");
-    link.id = "montserrat-font";
+    link.id = "sidebar-fonts";
     link.rel = "stylesheet";
     link.href =
       "https://fonts.googleapis.com/css2?family=Montserrat:wght@400;500;600;700;800&display=swap";
     document.head.appendChild(link);
   }, []);
 
+  const adminLink = (to, label, Icon, t) => ({
+    to,
+    label,
+    Icon,
+    active:
+      pathname === "/admin" &&
+      (t ? tab === t : !["invite", "analytics", "users"].includes(tab)),
+  });
+  const item = (to, label, Icon) => ({ to, label, Icon });
+
+  const menus = {
+    resident: [
+      "Citizen Workspace",
+      [
+        item("/dashboard", "Dashboard", LayoutDashboard),
+        item("/communities", "Communities", UsersRound),
+        item("/community-map", "Community Map", MapIcon),
+        item("/my-reports", "My Reports", FileText),
+        item("/my-drafts", "My Drafts", CheckSquare),
+        item("/community-analytics", "Community Impact", Trophy),
+        item("/report/new", "Report Issue", PlusCircle),
+      ],
+    ],
+    verifier: [
+      "Verifier Triage Workspace",
+      [
+        item("/verifier/community", "Assigned Community work", UsersRound),
+        item("/verifier/queue", "Triage Queue", LayoutDashboard),
+        item("/community-map", "Spatial Inspection Map", MapIcon),
+      ],
+    ],
+    authority: [
+      "Authority Field Desk",
+      [
+        item("/authority/community", "Department community", UsersRound),
+        item("/authority/assigned", "Assigned Incidents", LayoutDashboard),
+        item("/analytics", "Municipal Hotspots", BarChart3),
+        item("/community-map", "Field Navigation Map", MapIcon),
+      ],
+    ],
+    admin: isNational
+      ? [
+          "National Administration",
+          [
+            adminLink("/admin", "National Admin workspace", LayoutGrid),
+            adminLink(
+              "/admin?tab=invite",
+              "Official account invitations",
+              PlusCircle,
+              "invite",
+            ),
+            adminLink(
+              "/admin?tab=analytics",
+              "National analytics",
+              BarChart3,
+              "analytics",
+            ),
+          ],
+        ]
+      : [
+          "County Administration",
+          [
+            adminLink("/admin", "County Admin workspace", LayoutGrid),
+            item("/admin/community", "Community oversight", Users),
+            adminLink("/admin?tab=users", "County accounts", Users, "users"),
+            adminLink(
+              "/admin?tab=analytics",
+              "Advanced analytics",
+              BarChart3,
+              "analytics",
+            ),
+            item("/community-map", "Citywide Map", MapPinned),
+          ],
+        ],
+  };
+  const [heading, links] = menus[role] || [null, []];
+
+  const render = ({ to, label, Icon, active = pathname === to }) => (
+    <Link
+      key={to}
+      to={to}
+      onClick={onClose}
+      aria-current={active ? "page" : undefined}
+      className={`cp-item${active ? " on" : ""}`}
+    >
+      <Icon size={23} />
+      <span>{label}</span>
+    </Link>
+  );
+
   return (
     <>
-      {/* Mobile backdrop */}
+      <style>{CSS}</style>
       {isOpen && (
         <div
-          className="fixed inset-0 bg-[#0B5A9C]/40 backdrop-blur-xs z-40 lg:hidden"
+          className="fixed inset-0 bg-[#0B5A9C]/40 z-40 lg:hidden"
           onClick={onClose}
         />
       )}
-
       <aside
-        style={{
-          fontFamily: "'Montserrat', ui-sans-serif, system-ui, sans-serif",
-        }}
-        className={`fixed top-0 bottom-0 left-0 w-64 bg-[#E6F5F8] border-r border-[#cfe9f0] z-50 flex flex-col justify-between transition-transform duration-300 lg:translate-x-0 shadow-[4_0_25px_-10px_rgba(11,90,156,0.15)] ${
+        className={`fixed top-0 bottom-0 left-0 w-64 p-2 py-[3px] z-50 transition-transform duration-300 lg:translate-x-0 ${
           isOpen ? "translate-x-0" : "-translate-x-full"
         }`}
       >
-        <div className="flex flex-col flex-1 overflow-y-auto p-4 scrollbar-none">
-          {/* Brand Header */}
-          <Link
-            to={
-              isAdmin
-                ? "/admin"
-                : isAuthority
-                  ? "/authority/assigned"
-                  : isVerifier
-                    ? "/verifier/queue"
-                    : "/dashboard"
-            }
-            className="flex items-center gap-3 px-3 py-3 mb-4 rounded-2xl bg-white/80 border border-[#cfe9f0] hover:bg-white transition-colors shadow-2xs"
-          >
-            <div>
-              <div className="flex items-center gap-1">
-                <span className="font-extrabold text-[#5F5F5F] text-base tracking-tight">
-                  Civic<span className="text-[#0B5A9C]">Pulse</span>
-                </span>
-              </div>
-              <p className="text-[10px] font-extrabold text-[#1B8FC0] uppercase tracking-wider">
-                Your City, Your Voice, Your Impact.
-              </p>
-            </div>
-          </Link>
-
-          {/* Role Badge Indicator */}
-          <div className="mb-4 px-3 py-2 bg-white/70 border border-[#7FD0E0]/60 rounded-2xl flex items-center justify-between">
-            <span className="text-[10px] font-extrabold uppercase tracking-wider text-[#5F5F5F]">
-              Current Role
-            </span>
-            <span
-              className={`text-[10px] font-extrabold px-2.5 py-0.5 rounded-full capitalize ${
-                isAdmin
-                  ? "bg-purple-100 text-purple-800 border border-purple-200"
-                  : isAuthority
-                    ? "bg-sky-100 text-[#0B5A9C] border border-sky-200"
-                    : isVerifier
-                      ? "bg-teal-100 text-teal-800 border border-teal-200"
-                      : "bg-cyan-100 text-cyan-900 border border-cyan-200"
-              }`}
-            >
-              {role || "Guest"}
-            </span>
-          </div>
-
-          {/* Top Link: Home */}
-          <div className="mb-4 px-1">
-            <Link
-              to="/"
-              onClick={onClose}
-              className="flex items-center gap-3 px-3 py-2.5 rounded-2xl text-xs font-bold text-[#5F5F5F] hover:bg-white hover:text-[#0B5A9C] transition-colors border border-[#cfe9f0] bg-white/60 shadow-2xs"
-            >
-              <Home className="w-4 h-4 shrink-0 text-[#1B8FC0]" />
-              <span>Home</span>
-            </Link>
-          </div>
-
-          {/* 1. RESIDENT ROLE NAVIGATION */}
-          {isResident && (
-            <div className="mb-6">
-              <h5 className="px-3 text-[10px] font-extrabold text-[#1B8FC0] uppercase tracking-wider mb-2">
-                Citizen Workspace
-              </h5>
-              <nav className="space-y-1">
-                <NavLink
-                  to="/dashboard"
-                  onClick={onClose}
-                  className={({ isActive }) =>
-                    `flex items-center gap-3 px-3 py-2.5 rounded-2xl text-xs font-bold transition-all ${
-                      isActive
-                        ? `${GRADIENT} text-white shadow-md`
-                        : "text-[#5F5F5F] hover:bg-white/80 hover:text-[#0B5A9C]"
-                    }`
-                  }
-                >
-                  <LayoutDashboard className="w-4 h-4 shrink-0" />
-                  <span>Dashboard</span>
-                </NavLink>
-
-                <NavLink
-                  to="/communities"
-                  onClick={onClose}
-                  className={({ isActive }) =>
-                    `flex items-center gap-3 px-3 py-2.5 rounded-2xl text-xs font-bold transition-all ${
-                      isActive ? `${GRADIENT} text-white shadow-md` : "text-[#5F5F5F] hover:bg-white/80 hover:text-[#0B5A9C]"
-                    }`
-                  }
-                >
-                  <UsersRound className="w-4 h-4 shrink-0" />
-                  <span>Communities</span>
-                </NavLink>
-
-                <NavLink
-                  to="/community-map"
-                  onClick={onClose}
-                  className={({ isActive }) =>
-                    `flex items-center gap-3 px-3 py-2.5 rounded-2xl text-xs font-bold transition-all ${
-                      isActive
-                        ? `${GRADIENT} text-white shadow-md`
-                        : "text-[#5F5F5F] hover:bg-white/80 hover:text-[#0B5A9C]"
-                    }`
-                  }
-                >
-                  <MapIcon className="w-4 h-4 shrink-0" />
-                  <span>Community Map</span>
-                </NavLink>
-
-                <NavLink
-                  to="/my-reports"
-                  onClick={onClose}
-                  className={({ isActive }) =>
-                    `flex items-center gap-3 px-3 py-2.5 rounded-2xl text-xs font-bold transition-all ${
-                      isActive
-                        ? `${GRADIENT} text-white shadow-md`
-                        : "text-[#5F5F5F] hover:bg-white/80 hover:text-[#0B5A9C]"
-                    }`
-                  }
-                >
-                  <FileText className="w-4 h-4 shrink-0" />
-                  <span>My Reports</span>
-                </NavLink>
-
-                <NavLink
-                  to="/my-drafts"
-                  onClick={onClose}
-                  className={({ isActive }) =>
-                    `flex items-center gap-3 px-3 py-2.5 rounded-2xl text-xs font-bold transition-all ${
-                      isActive
-                        ? `${GRADIENT} text-white shadow-md`
-                        : "text-[#5F5F5F] hover:bg-white/80 hover:text-[#0B5A9C]"
-                    }`
-                  }
-                >
-                  <CheckSquare className="w-4 h-4 shrink-0" />
-                  <span>My Drafts</span>
-                </NavLink>
-
-                <NavLink
-                  to="/community-analytics"
-                  onClick={onClose}
-                  className={({ isActive }) =>
-                    `flex items-center gap-3 px-3 py-2.5 rounded-2xl text-xs font-bold transition-all ${isActive ? `${GRADIENT} text-white shadow-md` : "text-[#5F5F5F] hover:bg-white/80 hover:text-[#0B5A9C]"}`
-                  }
-                >
-                  <Trophy className="w-4 h-4 shrink-0" />
-                  <span>Community Impact</span>
-                </NavLink>
-
-                <NavLink
-                  to="/report/new"
-                  onClick={onClose}
-                  className={({ isActive }) =>
-                    `flex items-center gap-3 px-3 py-2.5 rounded-2xl text-xs font-bold transition-all ${
-                      isActive
-                        ? `${GRADIENT} text-white shadow-md`
-                        : "text-[#5F5F5F] hover:bg-white/80 hover:text-[#0B5A9C]"
-                    }`
-                  }
-                >
-                  <PlusCircle className="w-4 h-4 shrink-0" />
-                  <span>Report Issue</span>
-                </NavLink>
-              </nav>
-            </div>
-          )}
-
-          {/* 2. VERIFIER ROLE NAVIGATION */}
-          {isVerifier && (
-            <div className="mb-6">
-              <h5 className="px-3 text-[10px] font-extrabold text-[#1B8FC0] uppercase tracking-wider mb-2">
-                Verifier Triage Workspace
-              </h5>
-              <nav className="space-y-1">
-                <NavLink to="/verifier/community" onClick={onClose} className={({isActive}) => `flex items-center gap-3 rounded-2xl px-3 py-2.5 text-xs font-bold ${isActive ? `${GRADIENT} text-white` : 'text-[#5F5F5F] hover:bg-white/80'}`}><UsersRound className="h-4 w-4"/><span>Assigned Community work</span></NavLink>
-                <NavLink
-                  to="/verifier/queue"
-                  onClick={onClose}
-                  className={({ isActive }) =>
-                    `flex items-center justify-between px-3 py-2.5 rounded-2xl text-xs font-bold transition-all ${
-                      isActive
-                        ? `${GRADIENT} text-white shadow-md`
-                        : "text-[#5F5F5F] hover:bg-white/80 hover:text-[#0B5A9C]"
-                    }`
-                  }
-                >
-                  <div className="flex items-center gap-3">
-                    <LayoutDashboard className="w-4 h-4 shrink-0" />
-                  <span>Triage Queue</span>
-                  </div>
-                  <span className="text-[10px] px-2 py-0.5 rounded-md bg-[#7FD0E0]/40 text-[#0B5A9C] font-extrabold uppercase">
-                    Queue
-                  </span>
-                </NavLink>
-
-                <NavLink
-                  to="/community-map"
-                  onClick={onClose}
-                  className={({ isActive }) =>
-                    `flex items-center gap-3 px-3 py-2.5 rounded-2xl text-xs font-bold transition-all ${
-                      isActive
-                        ? `${GRADIENT} text-white shadow-md`
-                        : "text-[#5F5F5F] hover:bg-white/80 hover:text-[#0B5A9C]"
-                    }`
-                  }
-                >
-                  <MapIcon className="w-4 h-4 shrink-0" />
-                  <span>Spatial Inspection Map</span>
-                </NavLink>
-              </nav>
-            </div>
-          )}
-
-          {/* 3. AUTHORITY ROLE NAVIGATION */}
-          {isAuthority && (
-            <div className="mb-6">
-              <h5 className="px-3 text-[10px] font-extrabold text-[#1B8FC0] uppercase tracking-wider mb-2">
-                Authority Field Desk
-              </h5>
-              <nav className="space-y-1">
-                <NavLink to="/authority/community" onClick={onClose} className={({isActive}) => `flex items-center gap-3 rounded-2xl px-3 py-2.5 text-xs font-bold ${isActive ? `${GRADIENT} text-white` : 'text-[#5F5F5F] hover:bg-white/80'}`}><UsersRound className="h-4 w-4"/><span>Department community</span></NavLink>
-                <NavLink
-                  to="/authority/assigned"
-                  onClick={onClose}
-                  className={({ isActive }) =>
-                    `flex items-center justify-between px-3 py-2.5 rounded-2xl text-xs font-bold transition-all ${
-                      isActive
-                        ? `${GRADIENT} text-white shadow-md`
-                        : "text-[#5F5F5F] hover:bg-white/80 hover:text-[#0B5A9C]"
-                    }`
-                  }
-                >
-                  <div className="flex items-center gap-3">
-                    <LayoutDashboard className="w-4 h-4 shrink-0" />
-                    <span>Assigned Incidents</span>
-                  </div>
-                  <span className="text-[10px] px-2 py-0.5 rounded-md bg-sky-100 text-[#0B5A9C] font-extrabold uppercase">
-                    Field
-                  </span>
-                </NavLink>
-
-                <NavLink
-                  to="/analytics"
-                  onClick={onClose}
-                  className={({ isActive }) =>
-                    `flex items-center gap-3 px-3 py-2.5 rounded-2xl text-xs font-bold transition-all ${
-                      isActive
-                        ? `${GRADIENT} text-white shadow-md`
-                        : "text-[#5F5F5F] hover:bg-white/80 hover:text-[#0B5A9C]"
-                    }`
-                  }
-                >
-                  <BarChart3 className="w-4 h-4 shrink-0" />
-                  <span>Municipal Hotspots</span>
-                </NavLink>
-
-                <NavLink
-                  to="/community-map"
-                  onClick={onClose}
-                  className={({ isActive }) =>
-                    `flex items-center gap-3 px-3 py-2.5 rounded-2xl text-xs font-bold transition-all ${
-                      isActive
-                        ? `${GRADIENT} text-white shadow-md`
-                        : "text-[#5F5F5F] hover:bg-white/80 hover:text-[#0B5A9C]"
-                    }`
-                  }
-                >
-                  <MapIcon className="w-4 h-4 shrink-0" />
-                  <span>Field Navigation Map</span>
-                </NavLink>
-              </nav>
-            </div>
-          )}
-
-          {/* 4. ADMIN ROLE NAVIGATION */}
-          {isAdmin && (
-            <div className="mb-6">
-              <h5 className="px-3 text-[10px] font-extrabold text-[#1B8FC0] uppercase tracking-wider mb-2">
-                {isNationalAdmin ? "National Administration" : "County Administration"}
-              </h5>
-              <nav className="space-y-1">
-                {!isNationalAdmin && <NavLink to="/admin/community" onClick={onClose} className={({isActive}) => `flex items-center gap-3 rounded-2xl px-3 py-2.5 text-xs font-bold ${isActive ? `${GRADIENT} text-white` : 'text-[#5F5F5F] hover:bg-white/80'}`}><UsersRound className="h-4 w-4"/><span>Community oversight</span></NavLink>}
-                <Link
-                  to="/admin"
-                  onClick={onClose}
-                  className={adminNavClass(workspaceActive)}
-                  aria-current={workspaceActive ? 'page' : undefined}
-                >
-                  <Building className="w-4 h-4 shrink-0" />
-                  <span>{isNationalAdmin ? "National Admin workspace" : "County Admin workspace"}</span>
-                </Link>
-
-                {isNationalAdmin ? <Link
-                  to="/admin?tab=invite"
-                  onClick={onClose}
-                  className={adminNavClass(adminPath && adminTab === 'invite')}
-                  aria-current={adminPath && adminTab === 'invite' ? 'page' : undefined}
-                >
-                  <PlusCircle className="w-4 h-4 shrink-0" />
-                  <span>Official account invitations</span>
-                </Link> : <Link
-                  to="/admin?tab=users"
-                  onClick={onClose}
-                  className={adminNavClass(adminPath && adminTab === 'users')}
-                  aria-current={adminPath && adminTab === 'users' ? 'page' : undefined}
-                >
-                  <UsersRound className="w-4 h-4 shrink-0" />
-                  <span>County accounts</span>
-                </Link>}
-
-                <Link
-                  to="/admin?tab=analytics"
-                  onClick={onClose}
-                  className={adminNavClass(adminPath && adminTab === 'analytics')}
-                  aria-current={adminPath && adminTab === 'analytics' ? 'page' : undefined}
-                >
-                  <BarChart3 className="w-4 h-4 shrink-0" />
-                  <span>{isNationalAdmin ? "National analytics" : "Advanced analytics"}</span>
-                </Link>
-
-                {!isNationalAdmin && <NavLink
-                  to="/community-map"
-                  onClick={onClose}
-                  className={({ isActive }) =>
-                    `flex items-center gap-3 px-3 py-2.5 rounded-2xl text-xs font-bold transition-all ${
-                      isActive
-                        ? `${GRADIENT} text-white shadow-md`
-                        : "text-[#5F5F5F] hover:bg-white/80 hover:text-[#0B5A9C]"
-                    }`
-                  }
-                >
-                  <MapIcon className="w-4 h-4 shrink-0" />
-                  <span>Citywide Map</span>
-                </NavLink>}
-              </nav>
-            </div>
-          )}
-
-          {/* Universal Profile & Notifications */}
-          <div className="mb-4">
-            <h5 className="px-3 text-[10px] font-extrabold text-[#1B8FC0] uppercase tracking-wider mb-2">
-              User Account
-            </h5>
-            <nav className="space-y-1">
-              <NavLink
-                to="/profile"
-                onClick={onClose}
-                className={({ isActive }) =>
-                  `flex items-center gap-3 px-3 py-2.5 rounded-2xl text-xs font-bold transition-all ${
-                    isActive
-                      ? `${GRADIENT} text-white shadow-md`
-                      : "text-[#5F5F5F] hover:bg-white/80 hover:text-[#0B5A9C]"
-                  }`
-                }
+        <div className="cp-wrap">
+          <div className="cp-side">
+            <div className="cp-scroll">
+              <div
+                className="cp-head"
+                style={{ backgroundImage: `url(${HEAD_ART})` }}
               >
-                <User className="w-4 h-4 shrink-0" />
-                <span>Profile & Settings</span>
-              </NavLink>
-
-              <NavLink
-                to="/notifications"
-                onClick={onClose}
-                className={({ isActive }) =>
-                  `flex items-center justify-between px-3 py-2.5 rounded-2xl text-xs font-bold transition-all ${
-                    isActive
-                      ? `${GRADIENT} text-white shadow-md`
-                      : "text-[#5F5F5F] hover:bg-white/80 hover:text-[#0B5A9C]"
-                  }`
-                }
-              >
-                <div className="flex items-center gap-3">
-                  <Bell className="w-4 h-4 shrink-0" />
-                  <span>Notifications</span>
+                <div className="cp-title">CivicPulse</div>
+                <div className="cp-tag">
+                  Your City, Your Voice,
+                  <br />
+                  Your Impact.
                 </div>
-                {unreadCount > 0 && (
-                  <span className="min-w-4 h-4 rounded-full bg-rose-500 px-1 text-white text-[10px] flex items-center justify-center font-bold">
-                    {unreadCount > 9 ? "9+" : unreadCount}
+                <div className="cp-role">
+                  <span className="cp-label">Current Role</span>
+                  <span className="cp-shield">
+                    <Shield size={20} />
                   </span>
-                )}
-              </NavLink>
-            </nav>
+                  <b>{role || "Guest"}</b>
+                  <ChevronDown className="cp-chev" size={18} />
+                </div>
+              </div>
+
+              <Link to="/" onClick={onClose} className="cp-item cp-home">
+                <Home size={23} />
+                <span>Home</span>
+              </Link>
+
+              {heading && <div className="cp-group cp-label">{heading}</div>}
+              <nav>{links.map(render)}</nav>
+
+              <div className="cp-rule" />
+              <div className="cp-group cp-label">User Account</div>
+              <nav>
+                {render(item("/profile", "Profile & Settings", Settings))}
+                <div style={{ position: "relative" }}>
+                  {render(item("/notifications", "Notifications", Bell))}
+                  {unreadCount > 0 && (
+                    <span
+                      className="cp-dot"
+                      style={{ top: 16 }}
+                      aria-label={`${unreadCount} unread`}
+                    />
+                  )}
+                </div>
+              </nav>
+            </div>
+            <div
+              className="cp-foot"
+              style={{ backgroundImage: `url(${FOOT_ART})` }}
+            >
+              © {new Date().getFullYear()} CivicPulse
+            </div>
           </div>
+          <button
+            type="button"
+            className="cp-toggle"
+            aria-label="Collapse sidebar"
+            onClick={onCollapse || onClose}
+          >
+            <ChevronsLeft size={24} />
+          </button>
         </div>
       </aside>
     </>

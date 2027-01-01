@@ -54,10 +54,27 @@ def register():
             errors['email'] = 'Enter a valid email address'
     if not isinstance(password, str) or not 10 <= len(password) <= MAX_PASSWORD_LENGTH:
         errors['password'] = f'Use a password between 10 and {MAX_PASSWORD_LENGTH} characters'
-    if area_id is not None and (not isinstance(area_id, int) or isinstance(area_id, bool) or db.session.get(Area, area_id) is None):
-        errors['area_id'] = 'Unknown area'
-    if county_id is not None and (not isinstance(county_id, int) or isinstance(county_id, bool) or db.session.get(County, county_id) is None):
-        errors['county_id'] = 'Unknown county'
+    area = None
+    county = None
+    if area_id is not None:
+        if not isinstance(area_id, int) or isinstance(area_id, bool):
+            errors['area_id'] = 'Unknown area'
+        else:
+            area = db.session.get(Area, area_id)
+            if area is None:
+                errors['area_id'] = 'Unknown area'
+    if county_id is not None:
+        if not isinstance(county_id, int) or isinstance(county_id, bool):
+            errors['county_id'] = 'Unknown county'
+        else:
+            county = db.session.get(County, county_id)
+            if county is None:
+                errors['county_id'] = 'Unknown county'
+    if area is not None:
+        if county is None:
+            errors['area_id'] = 'Select a valid county for this area'
+        elif area.county_id is None or area.county_id != county.id:
+            errors['area_id'] = 'Selected area does not belong to the chosen county'
     if errors:
         raise ApiError('validation_error', 'Please fix the highlighted fields', 422, errors)
     if User.query.filter(db.func.lower(User.email) == email).first():
