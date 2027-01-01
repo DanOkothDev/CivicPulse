@@ -26,7 +26,12 @@ def _area_json(area):
     boundary = db.session.query(func.ST_AsGeoJSON(cast(Area.boundary, Geometry))).filter(
         Area.id == area.id
     ).scalar()
-    return {'id': area.id, 'name': area.name, 'boundary': json.loads(boundary) if boundary else None}
+    return {
+        'id': area.id,
+        'name': area.name,
+        'county_id': area.county_id,
+        'boundary': json.loads(boundary) if boundary else None,
+    }
 
 
 def _polygon_wkt(value):
